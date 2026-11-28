@@ -1,4 +1,5 @@
 """Independent invariants for room preparation and acoustic measurement tools."""
+import hashlib
 import importlib.util
 from pathlib import Path
 import unittest
@@ -17,10 +18,55 @@ def module(name, file):
 
 generate = module('room_generator', 'generate-room.py')
 acoustics = module('room_acoustics', 'check-acoustics.py')
+binaural_balance = module('binaural_balance', 'check-binaural-balance.py')
+direction_mix = module('direction_mix', 'direction_mix.py')
 fullband = module('room_fullband', 'generate-96k.py')
 
 
 class AcousticTools(unittest.TestCase):
+    def test_spatial_direction_correction_preserves_pressure_and_energy_at_each_anchor_and_sample(self):
+        raw = np.random.default_rng(17).normal(size=(2, 3, 901)).astype("<f4")
+        raw[:, :, :60] = 0
+        normal = np.array([1., -2., 1.]) / np.sqrt(6.)
+        q = np.eye(3) - 2 * np.outer(normal, normal)
+        settings = dict(matrix=q.tolist(), direction_sha256="directions", input_shape={"48000": list(raw.shape)},
+                        input_late_sha256={"48000": hashlib.sha256(raw).hexdigest()})
+        result = direction_mix.mix_directions(raw, settings, 48000, "directions")
+        np.testing.assert_array_max_ulp(result, (q @ raw.astype(float)).astype("<f4"), maxulp=1)
+        np.testing.assert_array_equal(result, direction_mix.mix_directions(raw, settings, 48000, "directions"))
+        np.testing.assert_array_equal(result[:, :, :60], 0)
+        self.assertFalse(np.array_equal(result, raw))
+        np.testing.assert_allclose(result.sum(axis=1, dtype=float), raw.sum(axis=1, dtype=float), atol=3e-7)
+        np.testing.assert_allclose((result.astype(float)**2).sum(axis=1), (raw.astype(float)**2).sum(axis=1), rtol=2e-7)
+        for invalid in [np.diag([-1., 1., 1.]), np.full((3, 3), 1/3)]:
+            with self.assertRaisesRegex(ValueError, "conserve"):
+                direction_mix.mix_directions(raw, dict(settings, matrix=invalid), 48000, "directions")
+        with self.assertRaisesRegex(ValueError, "direction basis"):
+            direction_mix.mix_directions(raw, settings, 48000, "reordered")
+        with self.assertRaisesRegex(ValueError, "different late FIR"):
+            direction_mix.mix_directions(raw[::-1], settings, 48000, "directions")
+
+    def test_binaural_balance_detects_common_ear_bias_across_mirrored_poses(self):
+        def result(stereo, left_gain):
+            impulse = np.zeros((256, 2))
+            impulse[11] = [stereo[0] * left_gain, stereo[1]]
+            return binaural_balance.ear_levels(impulse, 48000)
+        def measure(left_gain):
+            feeds = {}
+            for labels in binaural_balance.FEEDS:
+                key = "/".join(labels)
+                ears = (1., 1.)
+                if len(labels) == 1 and key != "M+000":
+                    ears = (1., .5) if "+" in key else (.5, 1.)
+                feeds[key] = result(ears, left_gain)
+            return feeds
+        matched = binaural_balance.midband_bias(measure(1.))
+        np.testing.assert_allclose(list(matched.values()), 0., atol=1e-10)
+        biased = binaural_balance.midband_bias(measure(10 ** (.22 / 20)))
+        np.testing.assert_allclose(list(biased.values()), .22, atol=1e-10)
+        turned = binaural_balance.midband_bias(measure(2.), measure(.5))
+        np.testing.assert_allclose(list(turned.values()), 0., atol=1e-10)
+
     def test_native_96k_material_and_eq_keep_ultrasonic_transfer(self):
         root = ROOT / 'resources/rooms/reference-7x6x3.2-corrected-v1'
         original = np.fromfile(root / 'bands.f64', dtype='<f8').reshape(8, 512)

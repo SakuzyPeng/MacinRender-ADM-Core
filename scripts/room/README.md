@@ -406,3 +406,20 @@ python3 scripts/room/package-speaker-calibration.py --room /path/original/room.j
 python3 scripts/room/package-speaker-calibration.py --room /path/calibrated-room/room.json \
   --spatial-lfe-probe build/release/mr_adm_room_omni --mradm build/release/mradm --output /path/spatial-room
 ```
+
+### 双耳中置与镜像声源检查
+
+左右镜像设计的房间可用 Release CLI 单独检查双耳平衡。脚本向 22.2 布局的中置、前方和侧方镜像音箱送入等幅脉冲，并检查前置两箱同相输入。对称测试接收器的 500–2000 Hz 粉红加权耳间差用于验收。正视时检查中置和镜像音箱，两侧音箱须各自偏向近耳。转头时同时镜像声源和朝向，再对两个耳间差取有符号平均。`--turn-degrees` 默认为 30°，`--limit-db` 的工程容差默认为 0.1 dB。可选的 `--hrir` 另外报告指定听者的结果。
+
+```sh
+python3 scripts/room/check-binaural-balance.py --room /path/calibrated-room/room.json \
+  --mradm build/release/mradm --output /path/balance.json
+```
+
+已有方向平衡参数的试听包可用 `direction_mix.py` 从上一版 FIR 重建晚场。工具核对输入 FIR、方向表的摘要以及矩阵的声压与能量守恒条件。输出摘要可与交付包的 `late` 资产核对。
+
+```sh
+python3 scripts/room/direction_mix.py --input /path/previous/late.f32 \
+  --directions /path/previous/late-directions.f64 --sample-rate 48000 \
+  --settings /path/balanced/controls-final.json --output /path/rebuilt/late.f32
+```
