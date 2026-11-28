@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +46,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new late.f32")
     args = parser.parse_args()
     settings = json.loads(args.settings.read_bytes())["direction_balance"]
-    source = np.fromfile(args.input, dtype="<f4").reshape(settings["input_shape"][str(args.sample_rate)])
+    shape = settings["input_shape"][str(args.sample_rate)]
+    payload = args.input.read_bytes()
+    expected_bytes = math.prod(shape) * np.dtype("<f4").itemsize
+    if len(payload) != expected_bytes:
+        raise ValueError(f"Expected {expected_bytes} late FIR bytes, got {len(payload)}")
+    source = np.frombuffer(payload, dtype="<f4").reshape(shape)
     basis_hash = hashlib.sha256(args.directions.read_bytes()).hexdigest()
     out = mix_directions(source, settings, args.sample_rate, basis_hash)
     with args.output.open("xb") as destination:

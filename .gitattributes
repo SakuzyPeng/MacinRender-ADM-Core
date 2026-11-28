@@ -21,6 +21,9 @@
 # Room preset components use LFS; manifests retain the validated bytes on all platforms.
 /resources/rooms/**/*.json text eol=lf
 /resources/rooms/**/SHA256SUMS text eol=lf
+# Room manifests fingerprint the authoring scripts as raw bytes.
+/resources/rooms/**/*.py text eol=lf
+/scripts/room/*.py text eol=lf
 resources/rooms/**/*.f32 filter=lfs diff=lfs merge=lfs -text
 resources/rooms/**/*.f64 filter=lfs diff=lfs merge=lfs -text
 resources/rooms/**/*.u32 filter=lfs diff=lfs merge=lfs -text

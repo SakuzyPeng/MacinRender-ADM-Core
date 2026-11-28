@@ -61,21 +61,52 @@ def ear_levels(stereo, rate):
     return bands
 
 
-def midband_bias(measurements, mirrored_pose=None):
-    def ild(feeds, name):
-        return feeds[name][MID]["left_minus_right_db"]
+def midband_comparison(measurements, mirrored_pose=None):
     other = measurements if mirrored_pose is None else mirrored_pose
-    errors = {}
-    for source, label in [("M+000", "centre"), ("M+030/M-030", "in_phase_front_pair")]:
-        errors[label] = (ild(measurements, source) + ild(other, source)) / 2
+    pairs = [("centre", "M+000", "M+000"), ("in_phase_front_pair", "M+030/M-030", "M+030/M-030")]
     for left, right in [("M+030", "M-030"), ("M+090", "M-090")]:
-        errors[left + " vs " + right] = (ild(measurements, left) + ild(other, right)) / 2
+        pairs.append((left + " vs " + right, left, right))
         if mirrored_pose is not None:
-            errors[right + " vs " + left] = (ild(measurements, right) + ild(other, left)) / 2
-    return errors
+            pairs.append((right + " vs " + left, right, left))
+    biases, ear_differences = {}, {}
+    for label, source, mirror in pairs:
+        a, b = measurements[source][MID], other[mirror][MID]
+        biases[label] = (a["left_minus_right_db"] + b["left_minus_right_db"]) / 2
+        ear_differences[label] = dict(left_vs_right=a["left_db"] - b["right_db"],
+                                      right_vs_left=a["right_db"] - b["left_db"])
+    return dict(midband_bias_db=biases, mirror_ear_differences_db=ear_differences)
 
 
-def measure_pose(cli, manifest, hrir, labels, rate, work, yaw):
+def expected_tail_frames(prepared_tail, calibration, layouts):
+    """room-check includes the longest electrical tail across all calibrated layouts."""
+    if calibration is None:
+        return prepared_tail
+    electrical = {}
+    for layout, trims in calibration["layouts"].items():
+        channels = layouts[layout]
+        if len(trims) != len(channels):
+            raise ValueError(f"Unexpected calibration channel count for {layout}")
+        taps = {channel["speaker_label"]: calibration["lfe_fir"]["shape"][0]
+                for channel in channels if channel["is_lfe"]}
+        if layout == "22.2":
+            taps.update({label: sub["fir"]["shape"][0] for label, sub in calibration.get("spatial_lfe", {}).items()})
+        electrical[layout] = max(
+            trim["delay_frames"] + taps.get(channel["speaker_label"], 1) - 1
+            for channel, trim in zip(channels, trims))
+    return prepared_tail - max(electrical.values()) + electrical.get("22.2", 0)
+
+
+def yaw_response_correct(forward, left, right, turn):
+    def ild(feeds, channel):
+        return feeds[channel][MID]["left_minus_right_db"]
+    # Near a half-turn the centre approaches the median plane again. The side
+    # speakers then give the stronger lateral cue, including at exactly 180°.
+    if turn <= 135:
+        return ild(left, "M+000") < ild(forward, "M+000") < ild(right, "M+000")
+    return all(ild(pose, "M+090") < 0 < ild(pose, "M-090") for pose in (left, right))
+
+
+def measure_pose(cli, manifest, hrir, labels, rate, work, yaw, tail_frames):
     result = {}
     fingerprints = {}
     for feed in FEEDS:
@@ -99,28 +130,50 @@ def measure_pose(cli, manifest, hrir, labels, rate, work, yaw):
         if actual_rate != rate or stereo.dtype != np.float32:
             raise ValueError("Unexpected native output rate or sample format")
         name = "/".join(feed)
+        expected = len(samples) + tail_frames
+        if len(stereo) != expected:
+            raise ValueError(f"{name} at yaw {yaw}: expected {expected} frames including the {tail_frames}-frame "
+                             f"tail, got {len(stereo)}")
         result[name] = ear_levels(stereo, rate)
         fingerprints[name] = hashlib.sha256(stereo.astype("<f4", copy=False).tobytes()).hexdigest()
     return dict(yaw_degrees=yaw, feeds=result, impulse_response_sha256=fingerprints)
 
 
-def receiver_report(cli, manifest, hrir, labels, rate, work, turn):
+def receiver_report(cli, manifest, hrir, room, layouts, work, turn):
     info = json.loads(subprocess.check_output([cli, "room-check", manifest, "--hrir", hrir, "--quality", "exact"]))
-    front = measure_pose(cli, manifest, hrir, labels, rate, work, 0)
+    tail = expected_tail_frames(info["tail_frames"], room.get("speaker_calibration"), layouts)
+    labels = [channel["speaker_label"] for channel in layouts["22.2"]]
+
+    def measure(yaw):
+        return measure_pose(cli, manifest, hrir, labels, room["sample_rate"], work, yaw, tail)
+
+    front = measure(0)
     feeds = front["feeds"]
-    front["midband_bias_db"] = midband_bias(feeds)
-    errors = list(front["midband_bias_db"].values())
+    front.update(midband_comparison(feeds))
+    comparisons = [front]
     correct_side = all(feeds[left][MID]["left_minus_right_db"] > 0 > feeds[right][MID]["left_minus_right_db"]
                        for left, right in [("M+030", "M-030"), ("M+090", "M-090")])
-    report = dict(hrir_hash=info["hrir_hash"], facing_forward=front, lateral_sources_favour_the_nearer_ear=correct_side)
+    report = dict(hrir_hash=info["hrir_hash"], tail_frames=tail, facing_forward=front,
+                  lateral_sources_favour_the_nearer_ear=correct_side)
     if turn:
-        left = measure_pose(cli, manifest, hrir, labels, rate, work, turn)
-        right = measure_pose(cli, manifest, hrir, labels, rate, work, -turn)
-        biases = midband_bias(left["feeds"], right["feeds"])
-        report["turned"] = dict(left=left, right=right, midband_bias_db=biases)
-        errors.extend(biases.values())
-    report["max_abs_midband_bias_db"] = max(abs(x) for x in errors)
+        left, right = measure(turn), measure(-turn)
+        turned = midband_comparison(left["feeds"], right["feeds"])
+        turned.update(left=left, right=right, yaw_response_correct=yaw_response_correct(
+            feeds, left["feeds"], right["feeds"], turn))
+        report["turned"] = turned
+        comparisons.append(turned)
+    report["max_abs_midband_bias_db"] = max(abs(v) for c in comparisons for v in c["midband_bias_db"].values())
+    report["max_abs_mirror_ear_difference_db"] = max(abs(v) for c in comparisons
+                                                     for ears in c["mirror_ear_differences_db"].values()
+                                                     for v in ears.values())
     return report
+
+
+def balance_passed(receiver, limit_db):
+    return (receiver["max_abs_midband_bias_db"] <= limit_db
+            and receiver["max_abs_mirror_ear_difference_db"] <= limit_db
+            and receiver["lateral_sources_favour_the_nearer_ear"]
+            and ("turned" not in receiver or receiver["turned"]["yaw_response_correct"]))
 
 
 def main():
@@ -137,24 +190,24 @@ def main():
     if not 0 <= args.turn_degrees <= 180:
         parser.error("--turn-degrees must be between 0 and 180")
     cli, manifest = args.mradm.resolve(), args.room.resolve()
-    room = manifest.read_bytes()
-    rate = json.loads(room)["sample_rate"]
+    room_bytes = manifest.read_bytes()
+    room = json.loads(room_bytes)
+    rate = room["sample_rate"]
     catalog = json.loads(subprocess.check_output([cli, "input-layouts", "--format", "json"]))
-    layout = next(l for l in catalog["layouts"] if l["id"] == "22.2")
-    labels = [channel["speaker_label"] for channel in layout["channels"]]
+    layouts = {layout["id"]: layout["channels"] for layout in catalog["layouts"]}
     with tempfile.TemporaryDirectory(prefix="room-balance-") as tmp:
         work = Path(tmp)
-        sym = receiver_report(cli, manifest, symmetric_receiver(work, rate), labels, rate, work, args.turn_degrees)
+        sym = receiver_report(cli, manifest, symmetric_receiver(work, rate), room, layouts, work, args.turn_degrees)
         report = dict(schema="mradm.room-binaural-balance", version=1, sample_rate=rate,
-                      room_manifest_sha256=hashlib.sha256(room).hexdigest(),
+                      room_manifest_sha256=hashlib.sha256(room_bytes).hexdigest(),
                       cli_sha256=hashlib.sha256(cli.read_bytes()).hexdigest(), limit_db=args.limit_db,
-                      symmetric_receiver=sym, passed=(sym["max_abs_midband_bias_db"] <= args.limit_db
-                                                      and sym["lateral_sources_favour_the_nearer_ear"]))
+                      symmetric_receiver=sym, passed=balance_passed(sym, args.limit_db))
         if args.hrir:
-            report["listener_observation"] = receiver_report(cli, manifest, args.hrir.resolve(), labels,
-                                                             rate, work, args.turn_degrees)
+            report["listener_observation"] = receiver_report(cli, manifest, args.hrir.resolve(), room,
+                                                             layouts, work, args.turn_degrees)
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    print(json.dumps({"passed": report["passed"], "max_abs_symmetric_midband_bias_db": sym["max_abs_midband_bias_db"]}))
+    print(json.dumps({"passed": report["passed"], "max_abs_symmetric_midband_bias_db": sym["max_abs_midband_bias_db"],
+                      "max_abs_mirror_ear_difference_db": sym["max_abs_mirror_ear_difference_db"]}))
     return 0 if report["passed"] else 1
 
 

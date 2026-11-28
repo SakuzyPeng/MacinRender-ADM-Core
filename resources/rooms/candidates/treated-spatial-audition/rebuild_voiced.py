@@ -1,52 +1,162 @@
-"""Apply the fitted late calibration to the measured spatial residual over a reference wet field."""
+"""Rebuild the audition late FIR from a public template or two prepared reference fields."""
 import argparse
 import hashlib
 import json
 import math
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
 import numpy as np
 import torch
 from direction_mix import mix_directions
 
-def asset(room):
-    m=json.loads(room.read_bytes());e=m['assets']['late'];b=(room.parent/e['file']).read_bytes()
-    if hashlib.sha256(b).hexdigest()!=e['sha256']:raise ValueError("Late FIR digest mismatch")
-    h=np.frombuffer(b,e['dtype']).reshape(e['shape']).astype('float64')
-    return m,h*np.sqrt(m['late_energy']/h.shape[-2])
+PACKAGE = Path(__file__).resolve().parent
 
-def basis(x,knots,log=False):
-    if log:x,knots=np.log2(np.maximum(x,20.)),np.log2(np.maximum(knots,20.))
-    j=np.clip(np.searchsorted(knots,x,side='right')-1,0,len(knots)-2);w=np.clip((x-knots[j])/(knots[j+1]-knots[j]),0,1)
-    a=np.zeros((len(x),len(knots)));a[np.arange(len(x)),j]=1-w;a[np.arange(len(x)),j+1]=w
-    return torch.tensor(a,dtype=torch.float32).double()
 
-def build(ray_room,neutral_room,settings):
+def read_late(path):
+    room = json.loads(path.read_bytes())
+    asset = room["assets"]["late"]
+    data = (path.parent / asset["file"]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != asset["sha256"]:
+        raise ValueError("Late FIR digest mismatch")
+    return room, np.frombuffer(data, asset["dtype"]).reshape(asset["shape"])
+
+
+def basis(points, knots):
+    index = np.clip(np.searchsorted(knots, points, side="right") - 1, 0, len(knots) - 2)
+    weight = np.clip((points - knots[index]) / (knots[index + 1] - knots[index]), 0, 1)
+    rows = np.arange(len(points))
+    weights = np.zeros((len(points), len(knots)), dtype=np.float32)
+    weights[rows, index] = 1 - weight
+    weights[rows, index + 1] = weight
+    return torch.from_numpy(weights).double()
+
+
+class LateSpectrum:
+    """Reuse the reference STFT and interpolation weights for every source anchor."""
+
+    def __init__(self, field, rate, settings):
+        size = 4096 * rate // 48000
+        self.hop = 512 * rate // 48000
+        self.window = torch.hann_window(size, dtype=torch.float64)
+        self.frames = field.shape[-1]
+        self.spectrum = torch.stft(torch.from_numpy(field), size, hop_length=self.hop, window=self.window,
+                                   return_complex=True, pad_mode="constant")
+        hz = np.fft.rfftfreq(size, 1 / rate)
+        self.frequency = basis(np.log2(np.maximum(hz, 20)), np.log2(np.maximum(settings["frequency_hz"], 20)))
+        self.time = basis(np.arange(self.spectrum.shape[-1]) * self.hop / rate, np.array(settings["time_s"])).T
+        phase = np.zeros_like(hz)
+        phase[1:-1] = np.exp(-0.5 * (np.log2(hz[1:-1] / 50) / 0.5) ** 2)
+        self.phase_shape = torch.from_numpy(phase)
+
+    def apply(self, control_db, phase_degrees):
+        gain = (self.frequency @ torch.as_tensor(control_db, dtype=torch.float64) @ self.time) * (math.log(10) / 20)
+        phase = (math.pi / 180 * phase_degrees) * self.phase_shape
+        return torch.istft(self.spectrum * (gain + 1j * phase[:, None]).exp(), len(self.window),
+                           hop_length=self.hop, window=self.window, length=self.frames).numpy()
+
+
+def voiced_field(ray, neutral, settings):
+    room, raw = ray
+    reference_room, reference = neutral
+    rate = room["sample_rate"]
+    origin = round(reference_room["late_predelay_seconds"] * rate)
+    if (rate != reference_room["sample_rate"] or raw.ndim != 3 or reference.ndim != 2
+            or raw.shape[1] != reference.shape[0] or origin < 0 or origin + reference.shape[1] > raw.shape[2]):
+        raise ValueError("Incompatible room rate or late FIR shape")
+    directions = room["assets"]["late_directions"]["sha256"]
+    if directions != reference_room["assets"]["late_directions"]["sha256"]:
+        raise ValueError("Direction basis differs")
+
+    source = raw.astype(np.float64) * np.sqrt(room["late_energy"] / raw.shape[1])
+    reference = reference.astype(np.float64) * np.sqrt(reference_room["late_energy"] / reference.shape[0])
+    result = source - source.mean(axis=0, keepdims=True)
+    spectrum = LateSpectrum(reference, rate, settings)
+    common = np.array(settings["control_db"])
+    for i, anchor in enumerate(result):
+        controls = common + np.array(settings["anchor_db"][i])[:, None]
+        phase = settings["low_carrier_phase_deg"] + settings["anchor_phase"][i]
+        anchor[:, origin:origin + spectrum.frames] += spectrum.apply(controls, phase)
+    energy = float(np.mean(np.sum(result * result, axis=(1, 2))))
+    unbalanced = (result / np.sqrt(energy / raw.shape[1])).astype("<f4")
+    return mix_directions(unbalanced, settings["direction_balance"], rate, directions), energy
+
+
+def build(ray_room, neutral_room, settings):
     torch.set_num_threads(2)
-    m,source=asset(ray_room);n,ref=asset(neutral_room);rate=m['sample_rate']
-    if rate!=n['sample_rate'] or source.shape[1]!=ref.shape[0]:raise ValueError("Room rate or direction count differs")
-    if m['assets']['late_directions']['sha256']!=n['assets']['late_directions']['sha256']:raise ValueError("Direction basis differs")
-    result=source-source.mean(axis=0,keepdims=True)
-    win=4096*rate//48000;hop=512*rate//48000;window=torch.hann_window(win,dtype=torch.float64)
-    st=torch.stft(torch.from_numpy(ref),win,hop_length=hop,window=window,return_complex=True,pad_mode='constant')
-    f=np.fft.rfftfreq(win,1/rate)
-    fw=basis(f,np.array(settings['frequency_hz']),True);tw=basis(np.arange(st.shape[-1])*hop/rate,np.array(settings['time_s'])).T
-    rot=np.zeros_like(f);rot[1:-1]=np.exp(-.5*(np.log2(f[1:-1]/50)/.5)**2)
-    origin=round(n['late_predelay_seconds']*rate)
-    body=ref.shape[1]
-    for i in range(len(source)):
-        controls=np.asarray(settings['control_db'])+np.array(settings['anchor_db'][i])[:,None]
-        db=fw@torch.tensor(controls,dtype=torch.float64)@tw
-        phase=math.pi/180*(settings['low_carrier_phase_deg']+settings['anchor_phase'][i])*torch.from_numpy(rot)
-        response=torch.istft(st*(db*(math.log(10)/20)+1j*phase[:,None]).exp(),win,hop_length=hop,window=window,length=body)
-        result[i,:,origin:origin+body]+=response.numpy()
-    energy=float(np.mean(np.sum(result*result,axis=(1,2))))
-    unbalanced = (result/np.sqrt(energy/source.shape[1])).astype('<f4')
-    return mix_directions(unbalanced, settings['direction_balance'], rate, m['assets']['late_directions']['sha256']), energy
+    return voiced_field(read_late(ray_room), read_late(neutral_room), settings)
 
-if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__)
-    for name in ('ray-room','neutral-room','settings','output'):p.add_argument('--'+name,type=Path,required=True)
-    a=p.parse_args();h,energy=build(a.ray_room,a.neutral_room,json.loads(a.settings.read_bytes()))
-    b=h.tobytes()
-    with a.output.open('xb') as f:f.write(b)
-    print(json.dumps(dict(late_energy=energy,sha256=hashlib.sha256(b).hexdigest())))
+
+def rebuild_from_template(template, settings, work, jobs):
+    template_data = template.read_bytes()
+    rate = json.loads(template_data)["sample_rate"]
+    if rate not in (48000, 96000):
+        raise ValueError("Expected a 48 or 96 kHz room template")
+    published = json.loads((PACKAGE / str(rate) / "room.json").read_bytes())
+    if hashlib.sha256(template_data).hexdigest() != published["generation"]["template_manifest_sha256"]:
+        raise ValueError("Expected the original template for this audition package")
+    generator = PACKAGE.parents[3] / "scripts/room/generate-room.py"
+
+    def generate(definition, destination):
+        subprocess.run([sys.executable, "-B", generator, "--template-package", template, "--definition", definition,
+                        "--jobs", str(jobs), "--output", destination], check=True, stdout=sys.stderr)
+        return read_late(destination / "room.json")
+
+    spatial_definition = PACKAGE / str(rate) / "definition.json"
+    recipe = settings["neutral_reference"]
+    definition = json.loads(spatial_definition.read_bytes())
+    definition.update(id="treated-spatial-audition-neutral", name="Neutral late reference",
+                      kind="hybrid-shoebox-v2", late_energy=recipe["ray_late_energy"])
+    definition["late"].update(rays=recipe["rays"], histogram_seconds=recipe["histogram_seconds"])
+    del definition["late"]["source_positions"]  # Shared field over the generator's reference positions.
+    neutral_definition = work / "neutral-definition.json"
+    neutral_definition.write_text(json.dumps(definition, indent=2) + "\n", encoding="utf-8")
+    reference_room, raw = generate(neutral_definition, work / "neutral")
+    torch.set_num_threads(2)
+    reference = LateSpectrum(raw.astype(np.float64), rate, settings).apply(recipe["control_db"],
+                                                                          recipe["low_carrier_phase_deg"])
+    fade = rate // 200
+    reference[:, -fade:] *= np.linspace(1, 0, fade)
+    energy = float(np.mean(np.sum(reference ** 2, axis=1)))
+    reference = (reference / np.sqrt(energy)).astype("<f4")
+    if hashlib.sha256(reference).hexdigest() != recipe["late_sha256"][str(rate)]:
+        raise ValueError("Rebuilt neutral late FIR digest mismatch")
+    reference_room["late_energy"] *= energy
+
+    ray = generate(spatial_definition, work / "spatial")
+    field, energy = voiced_field(ray, (reference_room, reference), settings)
+    if (hashlib.sha256(field).hexdigest() != published["assets"]["late"]["sha256"]
+            or not math.isclose(energy, published["late_energy"], rel_tol=1e-12)):
+        raise ValueError("Rebuilt late FIR or late energy differs from the audition package")
+    return field, energy
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sources = parser.add_mutually_exclusive_group(required=True)
+    sources.add_argument("--template-package", type=Path, help="original room.json in the repository")
+    sources.add_argument("--ray-room", type=Path, help="previously generated spatial ray room.json")
+    parser.add_argument("--neutral-room", type=Path, help="calibrated neutral room.json for --ray-room")
+    parser.add_argument("--settings", type=Path, default=PACKAGE / "controls-final.json")
+    parser.add_argument("--jobs", type=int, default=1, help="worker count for ray generation")
+    parser.add_argument("--output", type=Path, required=True, help="new late.f32")
+    args = parser.parse_args()
+    if bool(args.ray_room) != bool(args.neutral_room):
+        parser.error("--ray-room and --neutral-room must be supplied together")
+    if args.output.exists():
+        parser.error(f"Output already exists: {args.output}")
+    settings = json.loads(args.settings.read_bytes())
+    if args.template_package:
+        with tempfile.TemporaryDirectory(prefix="room-authoring-", dir=args.output.parent) as tmp:
+            field, energy = rebuild_from_template(args.template_package, settings, Path(tmp), args.jobs)
+    else:
+        field, energy = build(args.ray_room, args.neutral_room, settings)
+    with args.output.open("xb") as destination:
+        field.tofile(destination)
+    print(json.dumps(dict(late_energy=energy, sha256=hashlib.sha256(field).hexdigest())))
+
+
+if __name__ == "__main__":
+    main()

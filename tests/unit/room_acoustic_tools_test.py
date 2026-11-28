@@ -1,7 +1,11 @@
 """Independent invariants for room preparation and acoustic measurement tools."""
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 import numpy as np
@@ -60,12 +64,99 @@ class AcousticTools(unittest.TestCase):
                     ears = (1., .5) if "+" in key else (.5, 1.)
                 feeds[key] = result(ears, left_gain)
             return feeds
-        matched = binaural_balance.midband_bias(measure(1.))
+        matched = binaural_balance.midband_comparison(measure(1.))["midband_bias_db"]
         np.testing.assert_allclose(list(matched.values()), 0., atol=1e-10)
-        biased = binaural_balance.midband_bias(measure(10 ** (.22 / 20)))
+        biased = binaural_balance.midband_comparison(measure(10 ** (.22 / 20)))["midband_bias_db"]
         np.testing.assert_allclose(list(biased.values()), .22, atol=1e-10)
-        turned = binaural_balance.midband_bias(measure(2.), measure(.5))
+        turned = binaural_balance.midband_comparison(measure(2.), measure(.5))["midband_bias_db"]
         np.testing.assert_allclose(list(turned.values()), 0., atol=1e-10)
+
+    def test_direction_cli_checks_every_input_byte(self):
+        raw = np.arange(4, dtype="<f4").tobytes()
+        basis = np.array([[1., 0., 0.]], dtype="<f8").tobytes()
+        settings = dict(matrix=[[1.]], direction_sha256=hashlib.sha256(basis).hexdigest(),
+                        input_late_sha256={"48000": hashlib.sha256(raw).hexdigest()}, input_shape={"48000": [1, 1, 4]})
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source, directions, controls, out = [folder / name for name in ("late.f32", "dirs.f64", "controls", "out")]
+            directions.write_bytes(basis)
+            controls.write_text(json.dumps({"direction_balance": settings}), encoding="utf-8")
+            argv = ["direction_mix", "--input", str(source), "--directions", str(directions), "--settings",
+                    str(controls), "--sample-rate", "48000", "--output", str(out)]
+            with patch.object(sys, "argv", argv):
+                for extra in (1, 2, 3):
+                    source.write_bytes(raw + bytes(extra))
+                    with self.assertRaisesRegex(ValueError, "16 late FIR bytes"):
+                        direction_mix.main()
+                    self.assertFalse(out.exists())
+                source.write_bytes(raw)
+                direction_mix.main()
+            self.assertEqual(out.read_bytes(), raw)
+
+    def test_audition_manifests_pin_the_distributed_authoring_tools(self):
+        package = ROOT / "resources/rooms/candidates/treated-spatial-audition"
+        mix = (package / "direction_mix.py").read_bytes()
+        self.assertEqual(mix, (ROOT / "scripts/room/direction_mix.py").read_bytes())
+        for rate in ("48000", "96000"):
+            provenance = json.loads((package / rate / "room.json").read_bytes())["generation"]
+            for key, name in [("settings", "controls-final.json"), ("tool", "rebuild_voiced.py")]:
+                digest = hashlib.sha256((package / name).read_bytes()).hexdigest()
+                self.assertEqual(provenance["late_postprocess"][key], digest)
+            self.assertEqual(provenance["late_direction_balance"]["tool_sha256"], hashlib.sha256(mix).hexdigest())
+
+    def test_balance_uses_the_calibration_tail_of_the_input_layout(self):
+        def channels(*labels):
+            return [dict(speaker_label=label, is_lfe=label.startswith("LFE")) for label in labels]
+        layouts = {"7.1.4": channels("M+000", "LFE1"), "22.2": channels("M+000", "LFE1", "LFE2")}
+        trims = {"7.1.4": [dict(delay_frames=10), dict(delay_frames=30)],
+                 "22.2": [dict(delay_frames=5), dict(delay_frames=3), dict(delay_frames=2)]}
+        cal = dict(layouts=trims, lfe_fir=dict(shape=[128]))
+        prepared = 1000 + 30 + 128 - 1
+        self.assertEqual(binaural_balance.expected_tail_frames(prepared, cal, layouts), 1000 + 3 + 128 - 1)
+        cal["spatial_lfe"] = {k: dict(fir=dict(shape=[n])) for k, n in [("LFE1", 48), ("LFE2", 72)]}
+        self.assertEqual(binaural_balance.expected_tail_frames(prepared, cal, layouts), 1000 + 2 + 72 - 1)
+        single_layout = dict(layouts={"7.1.4": trims["7.1.4"]}, lfe_fir=cal["lfe_fir"])
+        self.assertEqual(binaural_balance.expected_tail_frames(prepared, single_layout, layouts), 1000)
+        self.assertEqual(binaural_balance.expected_tail_frames(1000, None, layouts), 1000)
+
+    def test_balance_rejects_an_impulse_response_ending_at_input_eof(self):
+        def truncate(command, **kwargs):
+            out = command[command.index("-o") + 1]
+            binaural_balance.wavfile.write(out, 48000, np.ones((2400, 2), np.float32))
+            return subprocess.CompletedProcess(command, 0)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(binaural_balance.subprocess, "run", truncate):
+            with self.assertRaisesRegex(ValueError, "expected 2500 frames including the 100-frame tail, got 2400"):
+                binaural_balance.measure_pose("cli", "room", "hrir", ["M+000"], 48000, Path(tmp), 0, 100)
+
+    def test_balance_requires_mirrored_ear_levels_and_a_measured_yaw_response(self):
+        angles = {"M+030": 30, "M-030": -30, "M+090": 90, "M-090": -90}
+
+        def report(turn, side_gain=0., frozen=False):
+            def measure(cli, manifest, hrir, labels, rate, work, yaw, tail):
+                feeds = {}
+                for feed in binaural_balance.FEEDS:
+                    name = "/".join(feed)
+                    ild = 3 * np.sin(np.deg2rad(angles.get(name, 0) - (0 if frozen else yaw)))
+                    level = side_gain if name == "M+090" else 0.
+                    feeds[name] = {binaural_balance.MID: dict(left_db=level + ild / 2, right_db=level - ild / 2,
+                                                               left_minus_right_db=ild)}
+                return dict(feeds=feeds)
+            prepared = b'{"hrir_hash":"test","tail_frames":100}'
+            with patch.object(binaural_balance, "measure_pose", measure), patch.object(
+                    binaural_balance.subprocess, "check_output", return_value=prepared):
+                return binaural_balance.receiver_report("cli", "room", "hrir", {"sample_rate": 48000},
+                                                        {"22.2": []}, None, turn)
+
+        for turn in (0, 30, 135, 180):
+            self.assertTrue(binaural_balance.balance_passed(report(turn), .1))
+        attenuated = report(30, side_gain=-6.)
+        self.assertAlmostEqual(attenuated["max_abs_midband_bias_db"], 0.)
+        self.assertAlmostEqual(attenuated["max_abs_mirror_ear_difference_db"], 6.)
+        self.assertFalse(binaural_balance.balance_passed(attenuated, .1))
+        for turn in (30, 180):
+            fixed = report(turn, frozen=True)
+            self.assertAlmostEqual(fixed["max_abs_mirror_ear_difference_db"], 0.)
+            self.assertFalse(binaural_balance.balance_passed(fixed, .1))
 
     def test_native_96k_material_and_eq_keep_ultrasonic_transfer(self):
         root = ROOT / 'resources/rooms/reference-7x6x3.2-corrected-v1'

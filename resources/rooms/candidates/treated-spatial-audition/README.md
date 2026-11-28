@@ -9,4 +9,16 @@ mradm room-check 48000/room.json --hrir /path/to/hrir
 mradm render -i /path/input.wav -o /path/output.wav --renderer room-binaural --room 48000/room.json --room-hrir /path/to/hrir --room-quality exact
 ```
 
-`rebuild_voiced.py` 从同采样率的六位置射线物理包与中性参考包重建 FIR，使用 NumPy、CPU PyTorch、`direction_mix.py` 和 `controls-final.json`。运行 `python rebuild_voiced.py --ray-room /path/ray/room.json --neutral-room /path/neutral/room.json --settings controls-final.json --output /path/late.f32`，所得 SHA-256 可与采样率目录中的 SHA256SUMS 核对。
+## 从仓库重建晚场
+
+在仓库根目录取得 Git LFS 房间资产后，选择对应采样率的正式模板。制作脚本从包内的 `definition.json` 重建六位置射线场，按同一房间几何和 `controls-final.json` 中的 `neutral_reference` 参数生成 28 个参考位置共用的中性晚场，再施加各位置的校准和方向矩阵。复现这套系数使用了 NumPy 2.3.2、SciPy 1.18.1 和 CPU PyTorch 2.9.1。[获取房间资产](../../README.md#获取和使用)
+
+```sh
+candidate=resources/rooms/candidates/treated-spatial-audition
+python3 -B "$candidate/rebuild_voiced.py" --jobs 4 \
+  --template-package resources/rooms/reference-7x6x3.2-corrected-v1/room.json --output late-48000.f32
+python3 -B "$candidate/rebuild_voiced.py" --jobs 4 \
+  --template-package resources/rooms/reference-7x6x3.2-fullband-96k-v1/room.json --output late-96000.f32
+```
+
+中间包暂存在输出文件所在目录，程序退出时自动清理。脚本先核对中性 FIR 的 SHA-256，再核对成品 FIR 的 SHA-256 和清单中的 `late_energy`，校验通过后写入新文件。已有同采样率的空间射线包与校准后的中性包时，可用 `--ray-room /path/ray/room.json --neutral-room /path/neutral/room.json` 提供这两份输入。
