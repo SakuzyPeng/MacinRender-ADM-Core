@@ -1056,6 +1056,113 @@ fn fixed_speaker_calibration_matches_electrical_feeds_in_file_and_scene_streams(
 }
 
 #[test]
+fn fixed_speaker_scene_motion_preserves_a_continuous_feed_across_both_boundaries() {
+    let package = speaker_package();
+    let layout = mradm_scene::input::find_input_layout("7.1.4").unwrap();
+    let elements: Vec<_> = layout
+        .channels
+        .iter()
+        .enumerate()
+        .map(|(i, channel)| Element {
+            has_position: true,
+            position: loading::polar(channel.azimuth, channel.elevation, 1.).unwrap(),
+            ..element(
+                i as u64 + 1,
+                if channel.is_lfe {
+                    Role::Lfe
+                } else {
+                    Role::DirectSpeaker
+                },
+                channel.speaker_label,
+            )
+        })
+        .collect();
+    // The synthetic right speaker has unity gain and a 42-sample trim. Once
+    // its input history fills, a constant waveform is independent of read delay.
+    let right = elements[1];
+    let mut away = right.position;
+    away[2] += 0.001;
+    let run = |full_layout: bool, packet: usize| {
+        let mut live = Live::new(
+            resources(&package),
+            Config {
+                metres: 0.,
+                ..config(&package)
+            },
+            false,
+            RoomScreens::default(),
+            false,
+            scope,
+            open_gate().prepare(),
+        )
+        .unwrap();
+        let sources = if full_layout {
+            &elements[..]
+        } else {
+            std::slice::from_ref(&right)
+        };
+        live.configure(1, sources).unwrap();
+        let mut stereo = Vec::new();
+        for at in (0..4096).step_by(packet) {
+            let n = packet.min(4096 - at);
+            let mut pcm = vec![0.125; n];
+            if !full_layout && at < 42 {
+                pcm[..(42 - at).min(n)].fill(0.);
+            }
+            let planes: Vec<_> = sources
+                .iter()
+                .map(|s| Plane {
+                    element_id: s.id,
+                    has_signal: s.id == right.id,
+                    samples: if s.id == right.id { &pcm } else { &[] },
+                })
+                .collect();
+            let updates: Vec<_> = [
+                (769, away),
+                (2113, right.position),
+                (2471, away),
+                (3011, right.position),
+            ]
+            .into_iter()
+            .filter(|(t, _)| (at..at + n).contains(t))
+            .map(|(t, position)| Update {
+                element_id: right.id,
+                offset: (t - at) as u32,
+                ramp: 0,
+                jump: true,
+                changed: field::POSITION,
+                cleared: 0,
+                state: State {
+                    valid_fields: field::POSITION,
+                    position,
+                    ..State::default()
+                },
+            })
+            .collect();
+            let mut output = vec![0.; 2 * n];
+            live.render(
+                &Frame {
+                    generation: 1,
+                    duration: n as u32,
+                    planes: &planes,
+                    initial: &[],
+                    updates: &updates,
+                    trace: b"",
+                },
+                &mut output,
+            )
+            .unwrap();
+            stereo.extend(output);
+        }
+        stereo
+    };
+    let expected = run(false, 256);
+    let actual = run(true, 256);
+    near(&actual, &expected);
+    assert_eq!(actual, run(true, 181));
+}
+
+#[test]
 fn fixed_speaker_calibration_bypasses_objects_and_explicit_distance_scale() {
     let cal = speaker_package();
     let uncal = package();

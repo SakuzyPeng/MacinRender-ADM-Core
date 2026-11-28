@@ -60,7 +60,7 @@ impl Speaker {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Trim {
     pub delay: usize,
     pub gain: f64,
@@ -159,55 +159,155 @@ impl Calibration {
     }
 }
 
-/// Schedule at the time of emission. A change of assignment never retimes
-/// samples already in flight. The ring is allocated in instance preparation.
+/// Limit the rate of change of a moving speaker's delay to 1/128 sample per
+/// sample. A constant tone moves by at most 13.6 cents during the transition.
+const DELAY_SLEW_PERIOD: usize = 128;
+
+struct MovingTrim {
+    target: Trim,
+    delay: f64,
+    gain: f64,
+    delay_step: f64,
+    gain_step: f64,
+    remaining: usize,
+    support: usize,
+}
+
+impl MovingTrim {
+    fn new(target: Trim) -> Self {
+        Self {
+            target,
+            delay: target.delay as f64,
+            gain: target.gain,
+            delay_step: 0.,
+            gain_step: 0.,
+            remaining: 0,
+            support: target.delay,
+        }
+    }
+
+    fn next(&mut self, target: Trim, fade_frames: usize) -> (f64, f64, usize) {
+        if self.target != target {
+            self.target = target;
+            let travel = target.delay as f64 - self.delay;
+            self.remaining =
+                fade_frames.max((travel.abs() * DELAY_SLEW_PERIOD as f64).ceil() as usize);
+            self.delay_step = travel / self.remaining as f64;
+            self.gain_step = (target.gain - self.gain) / self.remaining as f64;
+            // Reversing at a fractional delay must keep the same interpolation
+            // stencil. Session tail accounting includes all previous bindings.
+            self.support = self.support.max(target.delay);
+        }
+        let current = (self.delay, self.gain, self.support);
+        if self.remaining != 0 {
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                self.delay = target.delay as f64;
+                self.gain = target.gain;
+            } else {
+                self.delay += self.delay_step;
+                self.gain += self.gain_step;
+            }
+        }
+        current
+    }
+}
+
+/// A source keeps its role and its session's rendering flow until reset. Fixed
+/// feeds use the ring for scheduled emissions; moving full-range Scene speakers
+/// use it for raw PCM so a single read position can follow the electrical trim.
 pub(super) struct FeedDelay {
-    pending: Vec<f32>,
+    ring: Vec<f32>,
     cursor: usize,
     remaining: usize,
+    moving: Option<MovingTrim>,
 }
 impl FeedDelay {
     pub fn new(maximum: usize) -> Self {
         Self {
-            pending: vec![0.; maximum],
+            ring: vec![0.; maximum + 1],
             cursor: 0,
             remaining: 0,
+            moving: None,
         }
     }
     pub fn reset(&mut self) {
-        self.pending.fill(0.);
+        self.ring.fill(0.);
         self.cursor = 0;
         self.remaining = 0;
+        self.moving = None;
     }
     pub fn is_empty(&self) -> bool {
-        self.remaining == 0
+        self.remaining == 0 && self.moving.is_none()
+    }
+    fn advance(&mut self) {
+        self.cursor += 1;
+        if self.cursor == self.ring.len() {
+            self.cursor = 0;
+        }
     }
     pub fn next(&mut self, sample: f32, trim: Option<Trim>) -> f32 {
         let scaled = trim.map_or(0., |t| (f64::from(sample) * t.gain) as f32);
         let delay = trim.map_or(0, |t| t.delay);
-        if self.pending.is_empty() {
+        if self.ring.len() == 1 {
             return scaled;
         }
         self.remaining = self.remaining.saturating_sub(1);
         if scaled != 0. {
             self.remaining = self.remaining.max(delay);
         }
-        let due = std::mem::take(&mut self.pending[self.cursor]);
+        let due = std::mem::take(&mut self.ring[self.cursor]);
         let out = if delay == 0 {
             due + scaled
         } else {
             let mut index = self.cursor + delay;
-            if index >= self.pending.len() {
-                index -= self.pending.len();
+            if index >= self.ring.len() {
+                index -= self.ring.len();
             }
-            self.pending[index] += scaled;
+            self.ring[index] += scaled;
             due
         };
-        self.cursor += 1;
-        if self.cursor == self.pending.len() {
-            self.cursor = 0;
-        }
+        self.advance();
         out
+    }
+
+    pub fn next_scene_speaker(
+        &mut self,
+        sample: f32,
+        trim: Option<Trim>,
+        fade_frames: usize,
+    ) -> f32 {
+        let target = trim.unwrap_or(Trim { delay: 0, gain: 1. });
+        let (delay, gain, support) = self
+            .moving
+            .get_or_insert_with(|| MovingTrim::new(target))
+            .next(target, fade_frames);
+        self.ring[self.cursor] = sample;
+        let read = |age: usize| {
+            let index = if age <= self.cursor {
+                self.cursor - age
+            } else {
+                self.ring.len() - (age - self.cursor)
+            };
+            f64::from(self.ring[index])
+        };
+        let k = delay as usize;
+        let f = delay - k as f64;
+        let b = read(k);
+        let value = if f == 0. {
+            b
+        } else if k == 0 || k + 2 > support {
+            b + f * (read(k + 1) - b)
+        } else {
+            // Four-point Lagrange interpolation. The two end intervals use
+            // linear interpolation to preserve causality and the declared tail.
+            let a = -f * (f - 1.) * (f - 2.) / 6.;
+            let c = -(f + 1.) * f * (f - 2.) / 2.;
+            let d = (f + 1.) * f * (f - 1.) / 6.;
+            b + a * (read(k - 1) - b) + c * (read(k + 1) - b) + d * (read(k + 2) - b)
+        };
+        self.advance();
+        (value * gain) as f32
     }
 }
 
@@ -226,6 +326,77 @@ mod tests {
         delay.next(1., trim(3, 1.));
         delay.reset();
         assert!((0..5).all(|_| delay.next(0., None) == 0.));
+    }
+    #[test]
+    fn moving_speaker_keeps_one_continuous_signal_through_both_boundaries() {
+        for (rate, frames) in [(48000, 223), (96000, 446)] {
+            let trim = Some(Trim {
+                delay: frames,
+                gain: 0.625,
+            });
+            let mut line = FeedDelay::new(frames);
+            let fade = super::super::filter_fade(rate);
+            let transition = frames * DELAY_SLEW_PERIOD;
+            for i in 0..=frames {
+                assert_eq!(
+                    line.next_scene_speaker(1., trim, fade),
+                    if i == frames { 0.625 } else { 0. }
+                );
+            }
+            for (target, endpoint) in [(None, 1.), (trim, 0.625)] {
+                let mut previous = line.next_scene_speaker(1., target, fade);
+                for _ in 0..transition {
+                    let y = line.next_scene_speaker(1., target, fade);
+                    assert!((0.625..=1.).contains(&y));
+                    assert!((y - previous).abs() < 0.0001);
+                    previous = y;
+                }
+                assert_eq!(previous, endpoint);
+            }
+            line.reset();
+            assert_eq!(line.next_scene_speaker(0.75, None, fade), 0.75);
+        }
+    }
+
+    #[test]
+    fn moving_speaker_read_time_is_monotonic_when_the_target_reverses() {
+        let trim = Some(Trim { delay: 8, gain: 1. });
+        let mut line = FeedDelay::new(8);
+        let mut previous = 0.;
+        for i in 0..4096 {
+            let target = if (13..313).contains(&i) || (390..1900).contains(&i) {
+                trim
+            } else {
+                None
+            };
+            // Linear input exposes the read timestamp, including interpolation at wraparound.
+            let y = line.next_scene_speaker(i as f32, target, 16);
+            if i > 0 {
+                let advance = y - previous;
+                assert!((1. - 1. / 128. - 0.00025..=1. + 1. / 128. + 0.00025).contains(&advance));
+            }
+            if (1450..1900).contains(&i) {
+                assert_eq!(y, (i - 8) as f32);
+            }
+            previous = y;
+        }
+        assert_eq!(previous, 4095.);
+    }
+
+    #[test]
+    fn a_zero_delay_speaker_smooths_only_the_gain_and_reset_clears_audio() {
+        let mut line = FeedDelay::new(0);
+        let trim = Some(Trim {
+            delay: 0,
+            gain: 0.5,
+        });
+        assert_eq!(line.next_scene_speaker(1., None, 4), 1.);
+        let fade = std::array::from_fn::<_, 5, _>(|_| line.next_scene_speaker(1., trim, 4));
+        assert_eq!(fade, [1., 0.875, 0.75, 0.625, 0.5]);
+        let mut delayed = FeedDelay::new(4);
+        delayed.next_scene_speaker(1., Some(Trim { delay: 4, gain: 1. }), 4);
+        delayed.reset();
+        assert!((0..8).all(|_| delayed.next_scene_speaker(0., None, 4) == 0.));
     }
     #[test]
     fn rejects_bad_tables_and_firs_before_loading_audio() {

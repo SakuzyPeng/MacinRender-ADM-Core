@@ -187,7 +187,9 @@ fn verify_quality(quality: Quality, collection: bool, rate: u32, automatic: bool
             element,
             state: State {
                 position: [-0.5, 0.8, 0.2],
-                screen_reference: 1,
+                // The calibrated full-range speaker crosses its nominal position
+                // on these ramps. Other sources still exercise screen mapping.
+                screen_reference: u32::from(!(zoned && element == 1)),
                 ..State::default()
             },
             ..RoomCommand::default()

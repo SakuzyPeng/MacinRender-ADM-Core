@@ -1294,6 +1294,7 @@ struct SpeakerInputs {
     delays: Vec<FeedDelay>,
     filter: Long,
     started: bool,
+    fade_frames: usize,
 }
 impl SpeakerInputs {
     fn process(
@@ -1302,6 +1303,8 @@ impl SpeakerInputs {
         slots: &[Slot],
         order: &[usize],
         inputs: &mut [VoiceInput],
+        start: u64,
+        scene: bool,
     ) -> Result<Option<[f32; BLOCK]>> {
         let mut bass = [0.; BLOCK];
         for &index in order {
@@ -1310,7 +1313,13 @@ impl SpeakerInputs {
                 continue;
             }
             let delay = &mut self.delays[index];
+            let moving_speaker = scene && slot.description.role == 1;
+            let speaker = slot
+                .description
+                .speaker
+                .filter(|s| calibration.trim(s.feed).is_some());
             if delay.is_empty()
+                && !(moving_speaker && speaker.is_some())
                 && !slot
                     .feeds
                     .iter()
@@ -1320,14 +1329,28 @@ impl SpeakerInputs {
                 continue;
             }
             let input = &mut inputs[index];
-            if let Some(speaker) = slot.description.speaker
-                && calibration.trim(speaker.feed).is_some()
+            if let Some(speaker) = speaker
                 && speaker.source_nominal.is_some()
             {
-                for state in &mut input.states {
-                    state.position = speaker.position(state.position);
+                for (state, feed) in input.states.iter_mut().zip(slot.feeds.iter()) {
+                    if *feed == Some(speaker.feed) {
+                        let authored = if state.valid & 4 != 0 {
+                            state.position
+                        } else {
+                            slot.description.position
+                        };
+                        state.position = speaker.position(authored);
+                        state.valid |= 4;
+                    }
                 }
-                input.description.position = speaker.position(input.description.position);
+            }
+            if moving_speaker {
+                let first = slot.born.saturating_sub(start).min(BLOCK as u64) as usize;
+                for (sample, feed) in input.world[first..].iter_mut().zip(&slot.feeds[first..]) {
+                    let trim = feed.and_then(|f| calibration.trim(f));
+                    *sample = delay.next_scene_speaker(*sample, trim, self.fade_frames);
+                }
+                continue;
             }
             let lfe = slot.description.role == 2;
             for (i, sample) in input.world.iter_mut().enumerate() {
@@ -1411,6 +1434,7 @@ impl Instance {
                         delays: Vec::with_capacity(capacity),
                         filter: Long::new(f.clone())?,
                         started: false,
+                        fade_frames: super::filter_fade(prepared.room.profile.sample_rate),
                     })
                 })
                 .transpose()?,
@@ -1542,7 +1566,8 @@ impl Instance {
                 && let (Some(stage), Some(cal)) =
                     (&mut self.speakers, &self.prepared.room.profile.calibration)
             {
-                group.calibrated_lfe = stage.process(cal, slots, order, &mut group.inputs)?;
+                group.calibrated_lfe =
+                    stage.process(cal, slots, order, &mut group.inputs, start, scene)?;
             }
             group.block = Some(VoiceBlock {
                 marks: *marks,
