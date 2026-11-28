@@ -393,8 +393,12 @@ def soft_directions(arrivals, directions, kappa):
     return weights / weights.sum(axis=1, keepdims=True)
 
 
+def bin_count_for(duration, width):
+    return max(1, int(math.ceil(duration / width - 1e-9)))
+
+
 def bin_count(config):
-    return int(math.ceil(config["duration_seconds"] / config["histogram_seconds"] - 1e-9))
+    return bin_count_for(config["duration_seconds"], config["histogram_seconds"])
 
 
 def binned(config, room, directions, times, arrivals, energies, direct_time, bands, chunk=20000):
@@ -721,6 +725,22 @@ def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=
         elif spatial_version == 2:
             edges = np.searchsorted(samples, np.arange(bins + 1) * width)
             edges[-1] = frames
+            # A trailing partial bin shorter than one sample period can contain zero
+            # samples or only the zero-weight start boundary; fold it into the final
+            # sampled bin so per-interval energy calibration always has carrier support.
+            def _empty_last_bin():
+                return bins > 1 and (
+                    edges[-2] >= frames
+                    or (edges[-2] == frames - 1 and samples[edges[-2]] <= (bins - 1) * width)
+                )
+            if _empty_last_bin():
+                energy = np.array(energy, dtype=np.float64, copy=True)
+                while _empty_last_bin():
+                    energy[:, :, bins - 2] += energy[:, :, bins - 1]
+                    bins -= 1
+                    energy = energy[:, :, :bins]
+                    centres = centres[:bins]
+                    edges = np.append(edges[:bins], frames)
         else:
             raise RayEnergyError("Unsupported spatial field synthesis version")
     for channel in range(directions):

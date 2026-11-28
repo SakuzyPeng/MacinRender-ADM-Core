@@ -17,7 +17,7 @@ def source_band(task):
     part = ray.binned(config, room, directions, times, arrival, energy, direct, bands)
     width = min(.001, config["histogram_seconds"])
     duration = room["early_fade_seconds"][1]
-    bins = math.ceil(duration / width)
+    bins = ray.bin_count_for(duration, width)
     early = np.zeros((len(directions), len(bands), bins))
     relative = np.maximum(0., times - direct)
     use = scattered & (relative < duration)
@@ -56,7 +56,7 @@ def generate(room, late, bands, directions, tool_dir, jobs, spatial_version=2):
     try:
         for i, point in enumerate(points):
             hist = ray.Histogram(config, room, directions)
-            early = np.zeros((len(directions), 8, math.ceil(end / early_width)))
+            early = np.zeros((len(directions), 8, ray.bin_count_for(end, early_width)))
             early_hits = []
             tasks = [(config, room, directions, point, group) for group in groups]
             for part, scatter, hits in (pool.map(source_band, tasks) if pool else map(source_band, tasks)):

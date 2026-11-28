@@ -103,6 +103,28 @@ class Physics(unittest.TestCase):
             self.assertAlmostEqual(np.dot(y[use], y[use]), energy[0, 0, first:stop].sum() * np.sum(band ** 2))
         np.testing.assert_array_equal(y[~occupied], 0.)
 
+    def test_spatial_synthesis_folds_unsampled_trailing_bins_without_losing_energy(self):
+        self.assertEqual(ray.bin_count_for(0.56, 0.005), 112)
+        self.assertEqual(ray.bin_count_for(0.07, 0.01), 7)
+        self.assertEqual(ray.bin_count_for(0.025, 0.001), 25)
+        rate, width = 48000, 0.001
+        band = np.array([[.2, .6, .2]])
+        # 0.02801 s rounds to 1344 frames (0 samples in bin 28); 0.02502 s rounds to 1201 frames
+        # (1 sample sitting exactly on the zero-weight start boundary of bin 25).
+        for duration, expected_bins in ((0.02801, 29), (0.02502, 26)):
+            bins = ray.bin_count_for(duration, width)
+            self.assertEqual(bins, expected_bins)
+            energy = np.zeros((1, 1, bins))
+            energy[0, 0, -1] = 2.5e-4
+            original = energy.copy()
+            y = ray.synthesize(energy, band, rate, duration, width, np.random.default_rng(13),
+                               normalize=False, taper=False, spatial_version=2)[0]
+            np.testing.assert_array_equal(energy, original)
+            self.assertAlmostEqual(float(np.dot(y, y)), 2.5e-4 * float(np.sum(band ** 2)))
+            # Earlier silent bins (before the folded final sampled bin) remain strictly silent.
+            t = np.arange(len(y)) / rate
+            np.testing.assert_array_equal(y[t < (bins - 2) * width], 0.)
+
     def test_scatter_history_reports_only_paths_after_a_scattering_bounce(self):
         for coefficient in (0., 1.):
             config = ray.validate(definition(rays=5000, duration_seconds=.1,
