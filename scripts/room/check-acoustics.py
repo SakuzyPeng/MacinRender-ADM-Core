@@ -22,6 +22,8 @@ FR_BANDS = np.r_[50., RT_BANDS, 10000., 12500., 16000.]
 FR_CENTERS = 1000 * 10. ** (np.arange(-13, 13) / 10.)
 RT_CENTERS = FR_CENTERS[1:23]
 BAND_EDGE_RATIO = 10. ** .05
+TWELFTH_CENTERS = 1000 * 2. ** (np.arange(-26, 9) / 12.)
+TWELFTH_EDGE_RATIO = 2. ** (1 / 24)
 
 
 def fit_decay(response, low=-5, high=-25):
@@ -45,18 +47,24 @@ def fit_decay(response, low=-5, high=-25):
             'fit_interval_seconds': [float(t[0]), float(t[-1])]}
 
 
-def frequency_levels(response):
+def power_spectrum(response):
     n = 1 << (max(len(response) + RATE, RATE * 2) - 1).bit_length()
-    f = np.fft.rfftfreq(n, 1 / RATE)
-    spectrum = np.abs(np.fft.rfft(response, n=n)) ** 2
+    return np.fft.rfftfreq(n, 1 / RATE), np.abs(np.fft.rfft(response, n=n)) ** 2
+
+
+def band_levels(f, spectrum, centres, edge_ratio):
     levels = []
-    for centre in FR_CENTERS:
-        use = (f >= centre / BAND_EDGE_RATIO) & (f <= centre * BAND_EDGE_RATIO)
+    for centre in centres:
+        use = (f >= centre / edge_ratio) & (f <= centre * edge_ratio)
         # Pink-noise power per FFT bin is proportional to 1/f. Average in the
         # linear power domain before converting to dB; no per-direction EQ.
         weights = 1 / f[use]
         levels.append(float(10 * np.log10(max(np.dot(spectrum[use], weights) / weights.sum(), 1e-30))))
     return np.array(levels)
+
+
+def frequency_levels(response):
+    return band_levels(*power_spectrum(response), FR_CENTERS, BAND_EDGE_RATIO)
 
 
 def limits(volume):
@@ -69,19 +77,26 @@ def limits(volume):
     return nominal, lower, upper, fr_lower
 
 
-def measure(response, filters, filter_decays, lower, upper):
+def decay_bands(response, nominal_hz, centres, filters, filter_decays):
+    padded = np.pad(response, (0, RATE))
     rows = []
-    for i, (hz, sos) in enumerate(zip(RT_BANDS, filters)):
-        filtered = signal.sosfilt(sos, np.pad(response, (0, RATE)))
-        t20, t30 = fit_decay(filtered), fit_decay(filtered, high=-35)
-        # EBU 3276 section 2.3 specifies the usual -5..-25 dB interval.
-        # Keep T30 visible as a supplementary decay-shape diagnostic.
-        passed = (t20 is not None and (lower[i] is None or t20['rt60_seconds'] >= lower[i])
-                  and t20['rt60_seconds'] <= upper[i])
-        rows.append({'hz': hz, 'exact_centre_hz': float(RT_CENTERS[i]), 'edt': fit_decay(filtered, low=0, high=-10), 't20': t20, 't30': t30, 'lower_seconds': lower[i],
-                     'upper_seconds': float(upper[i]), 'filter_t20_seconds': filter_decays[i],
-                     'filter_shorter_than_measured': bool(t20 is not None and filter_decays[i] < t20['rt60_seconds']),
-                     'passed': bool(passed and t20 is not None and filter_decays[i] < t20['rt60_seconds'])})
+    for hz, centre, sos, floor in zip(nominal_hz, centres, filters, filter_decays):
+        filtered = signal.sosfilt(sos, padded)
+        t20 = fit_decay(filtered)
+        rows.append(dict(hz=float(hz), exact_centre_hz=float(centre), edt=fit_decay(filtered, low=0, high=-10),
+                         t20=t20, t30=fit_decay(filtered, high=-35), filter_t20_seconds=floor,
+                         filter_shorter_than_measured=bool(t20 is not None and floor < t20['rt60_seconds'])))
+    return rows
+
+
+def measure(response, filters, filter_decays, lower, upper):
+    rows = decay_bands(response, RT_BANDS, RT_CENTERS, filters, filter_decays)
+    for i, row in enumerate(rows):
+        t20 = row['t20']
+        row.update(lower_seconds=lower[i], upper_seconds=float(upper[i]),
+                   passed=bool(row['filter_shorter_than_measured']
+                               and (lower[i] is None or t20['rt60_seconds'] >= lower[i])
+                               and t20['rt60_seconds'] <= upper[i]))
     return rows
 
 
@@ -159,10 +174,12 @@ def main():
         raise ValueError('Unsupported measurement set')
     nominal, lower, upper, fr_lower = limits(float(np.prod(room['dimensions'])))
     filters = [signal.butter(4, [f / BAND_EDGE_RATIO, f * BAND_EDGE_RATIO], fs=RATE, btype='bandpass', output='sos')
-               for f in RT_CENTERS]
+               for f in FR_CENTERS[1:]]
     unit = np.zeros(RATE * 2)
     unit[0] = 1.
     floor = [fit_decay(signal.sosfilt(sos, unit))['rt60_seconds'] for sos in filters]
+    high = len(RT_BANDS)
+    high_decay_bands = (FR_BANDS[1 + high:], FR_CENTERS[1 + high:], filters[high:], floor[high:])
     results = []
     ray = room.get('generation', {}).get('ray_energy')
     late_reference = None
@@ -216,14 +233,19 @@ def main():
             # Fixed geometric level calibration is specified in the measurement
             # set before rendering. Retain uncalibrated levels and energy too.
             gain = float(point['source_gain'])
-            levels = frequency_levels(response)
+            spectrum = power_spectrum(response)
+            levels = band_levels(*spectrum, FR_CENTERS, BAND_EDGE_RATIO)
+            narrow = band_levels(*spectrum, TWELFTH_CENTERS, TWELFTH_EDGE_RATIO)
             rows = {'label': point['label'], 'position_definition': point, 'native': metadata,
                     'response_sha256': hashlib.sha256(raw).hexdigest(), 'branch_energy': np.sum(channels ** 2, axis=0).tolist(),
                     'decay': decay, 'adjacent_bands': adjacent, 'mean_rt_seconds': means,
                     'rt_passed': bool(rt_pass and all(v['passed'] for v in adjacent if v['method'] == 't20') and means['t20'] is not None and .2 < means['t20'] < .4),
                     'maximum_early_reflection_db': early, 'early_passed': early <= -10, 'early_analysis': early_report,
                     'uncalibrated_frequency_levels_db': levels.tolist(),
-                    'frequency_levels_db': (levels + 20 * np.log10(gain)).tolist()}
+                    'frequency_levels_db': (levels + 20 * np.log10(gain)).tolist(),
+                    'twelfth_octave_levels_db': (narrow + 20 * np.log10(gain)).tolist(),
+                    'twelfth_octave_peak_to_valley_db': float(np.ptp(narrow))}
+            rows['supplementary_high_decay'] = decay_bands(response, *high_decay_bands)
             if ray:
                 delay = ((metadata['distance_m'] / room['speed_of_sound'] + room['late_predelay_seconds']) * RATE
                          + room['alignment_guard_samples'] + room['band_filter_offset']
@@ -249,6 +271,7 @@ def main():
               'passed': bool(all(r['passed'] for r in results) and np.all(spread <= 2.)),
               'resource_integrity': {'passed': True, 'scope': 'Every native invocation loaded and validated the room assets'},
               'nominal_rt_seconds': nominal, 'positions': results, 'frequencies_hz': FR_BANDS.tolist(), 'exact_centres_hz': FR_CENTERS.tolist(),
+              'twelfth_octave_centres_hz': TWELFTH_CENTERS.tolist(), 'twelfth_octave_edge_ratio': TWELFTH_EDGE_RATIO,
               'common_reference_level_db': common, 'frequency_lower_db': fr_lower.tolist(), 'frequency_upper_db': 3.,
               'channel_spread_db': spread.tolist(), 'channel_spread_limit_db': 2.,
               'probe_sha256': hashlib.sha256(args.probe.read_bytes()).hexdigest(),

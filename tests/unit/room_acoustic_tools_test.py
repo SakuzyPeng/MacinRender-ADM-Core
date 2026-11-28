@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,6 +90,24 @@ class AcousticTools(unittest.TestCase):
         response[937] = 1
         np.testing.assert_allclose(acoustics.frequency_levels(response), 0, atol=1e-12)
         np.testing.assert_allclose(acoustics.frequency_levels(response * 2), 20*np.log10(2), atol=1e-12)
+        narrow = acoustics.band_levels(*acoustics.power_spectrum(response * 2),
+                                       acoustics.TWELFTH_CENTERS, acoustics.TWELFTH_EDGE_RATIO)
+        np.testing.assert_allclose(narrow, 20*np.log10(2), atol=1e-12)
+        self.assertEqual(len(narrow), 35)
+
+    def test_supplementary_high_decay_distinguishes_two_independent_slopes(self):
+        for rate in (48000, 96000):
+            with patch.object(acoustics, 'RATE', rate):
+                centres = acoustics.FR_CENTERS[[-4, -1]]
+                t = np.arange(rate) / rate
+                response = sum(np.cos(2*np.pi*f*t) * np.exp(-np.log(1000)*t/rt)
+                               for f, rt in zip(centres, [.28, .18]))
+                filters = [acoustics.signal.butter(4, [f/acoustics.BAND_EDGE_RATIO, f*acoustics.BAND_EDGE_RATIO],
+                                                  btype='bandpass', fs=rate, output='sos') for f in centres]
+                rows = acoustics.decay_bands(response, [8000, 16000], centres, filters, [0., 0.])
+                for row, expected in zip(rows, [.28, .18]):
+                    self.assertAlmostEqual(row['t20']['rt60_seconds'], expected, delta=.002)
+                    self.assertAlmostEqual(row['t30']['rt60_seconds'], expected, delta=.002)
 
     def test_masks_use_the_stricter_published_high_frequency_limit(self):
         nominal, lower, upper, fr_lower = acoustics.limits(100)

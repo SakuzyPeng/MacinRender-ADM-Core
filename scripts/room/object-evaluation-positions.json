@@ -1,0 +1,26 @@
+{
+  "schema": "mradm.room-measurements",
+  "version": 1,
+  "provenance": "Six fixed directions outside the 28 reference speaker positions, each at three distances. Listener and room geometry follow the treated reference room.",
+  "level_calibration": "Each source uses the geometric gain r/2.1 m for equal free-field direct level.",
+  "positions": [
+    {"label": "-137/-12/0.70", "azimuth": -137, "elevation": -12, "distance": 0.70, "source_gain": 0.3333333333333333},
+    {"label": "-77/+27/0.70",  "azimuth": -77,  "elevation": 27,  "distance": 0.70, "source_gain": 0.3333333333333333},
+    {"label": "-19/+8/0.70",   "azimuth": -19,  "elevation": 8,   "distance": 0.70, "source_gain": 0.3333333333333333},
+    {"label": "+37/-9/0.70",   "azimuth": 37,   "elevation": -9,  "distance": 0.70, "source_gain": 0.3333333333333333},
+    {"label": "+101/+34/0.70", "azimuth": 101,  "elevation": 34,  "distance": 0.70, "source_gain": 0.3333333333333333},
+    {"label": "+163/+16/0.70", "azimuth": 163,  "elevation": 16,  "distance": 0.70, "source_gain": 0.3333333333333333},
+    {"label": "-137/-12/2.10", "azimuth": -137, "elevation": -12, "distance": 2.10, "source_gain": 1},
+    {"label": "-77/+27/2.10",  "azimuth": -77,  "elevation": 27,  "distance": 2.10, "source_gain": 1},
+    {"label": "-19/+8/2.10",   "azimuth": -19,  "elevation": 8,   "distance": 2.10, "source_gain": 1},
+    {"label": "+37/-9/2.10",   "azimuth": 37,   "elevation": -9,  "distance": 2.10, "source_gain": 1},
+    {"label": "+101/+34/2.10", "azimuth": 101,  "elevation": 34,  "distance": 2.10, "source_gain": 1},
+    {"label": "+163/+16/2.10", "azimuth": 163,  "elevation": 16,  "distance": 2.10, "source_gain": 1},
+    {"label": "-137/-12/2.70", "azimuth": -137, "elevation": -12, "distance": 2.70, "source_gain": 1.2857142857142858},
+    {"label": "-77/+27/2.70",  "azimuth": -77,  "elevation": 27,  "distance": 2.70, "source_gain": 1.2857142857142858},
+    {"label": "-19/+8/2.70",   "azimuth": -19,  "elevation": 8,   "distance": 2.70, "source_gain": 1.2857142857142858},
+    {"label": "+37/-9/2.70",   "azimuth": 37,   "elevation": -9,  "distance": 2.70, "source_gain": 1.2857142857142858},
+    {"label": "+101/+34/2.70", "azimuth": 101,  "elevation": 34,  "distance": 2.70, "source_gain": 1.2857142857142858},
+    {"label": "+163/+16/2.70", "azimuth": 163,  "elevation": 16,  "distance": 2.70, "source_gain": 1.2857142857142858}
+  ]
+}

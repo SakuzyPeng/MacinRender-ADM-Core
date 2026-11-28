@@ -251,6 +251,12 @@ python3 scripts/room/check-acoustics.py --probe build/release/mr_adm_room_omni \
   --room /path/reference/room.json --output /path/acoustic-report.json
 ```
 
+对非参考位置的点声源，可在同一命令上指定
+`--positions scripts/room/object-evaluation-positions.json`。该文件覆盖六个方向，每个方向分别取
+0.70、2.10 和 2.70 m。每个位置的报告同时给出 220–1600 Hz 内中心频率的十二分之一倍频程电平和峰谷差，
+以及 10、12.5、16 kHz 的补充分带 EDT、T20、T30。比较房间版本时使用同一组位置和源增益。
+原有 `passed` 仍按三分之一倍频程频响、至 8 kHz 的 T20、早反射和通道差计算。
+
 缺省使用 `reference-positions.json` 的 22 个参考位置和 6 个补点。T20 按 EBU Tech 3276
 §2.3 的 −5 至 −25 dB 区间计算；T30、拟合 R² 和分析滤波器的衰减时间另行保留。
 采用十进制中心频率 `1000·10^(k/10)`，同时检查体积标称 Tm 与各点测得 Tm 的容差；
