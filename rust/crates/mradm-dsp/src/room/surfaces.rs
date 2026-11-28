@@ -2,6 +2,8 @@
 use super::geometry::{Image, Position};
 use crate::{Error, Result, geometry::Vec3};
 use serde_json::Value;
+mod footprint;
+use footprint::FootprintMap;
 
 const UV: [[usize; 2]; 3] = [[1, 2], [0, 2], [0, 1]];
 pub const NO_MATERIAL: u8 = u8::MAX;
@@ -108,6 +110,7 @@ pub struct SurfaceModel {
     names: Vec<String>,
     reflection: Vec<[f32; 8]>,
     faces: Vec<Face>,
+    footprints: Vec<FootprintMap>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -200,7 +203,57 @@ impl SurfaceModel {
             names,
             reflection,
             faces,
+            footprints: Vec::new(),
         })
+    }
+    pub fn prepare_footprints(&mut self, dimensions: Vec3) -> Result<()> {
+        self.footprints = self
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(i, face)| FootprintMap::new(face, UV[i / 2].map(|a| dimensions[a])))
+            .collect::<Result<_>>()?;
+        Ok(())
+    }
+    pub fn uses_footprints(&self) -> bool {
+        !self.footprints.is_empty()
+    }
+
+    /// Octave-average specular amplitude over the first Fresnel zone at each bounce.
+    pub fn footprint_gains(
+        &self,
+        dimensions: Vec3,
+        listener: Vec3,
+        source: Position,
+        image: Image,
+        speed: f64,
+    ) -> [f32; 8] {
+        let delta: Vec3 = std::array::from_fn(|i| {
+            f64::from(image.parity[i]) * source.point[i]
+                + 2. * f64::from(image.lattice[i]) * dimensions[i]
+                - listener[i]
+        });
+        let length = crate::geometry::norm(delta);
+        let mut gains = [1.; 8];
+        for h in &self.hits(dimensions, listener, source, image)[..image.order] {
+            let axes = UV[h.wall / 2];
+            let tangent = axes.map(|i| {
+                let u = (listener[i] + delta[i] * h.t).rem_euclid(2. * dimensions[i]);
+                if u > dimensions[i] {
+                    -delta[i]
+                } else {
+                    delta[i]
+                }
+            });
+            let cosine = delta[h.wall / 2].abs() / length;
+            let reduced = length * h.t * (1. - h.t);
+            let map = &self.footprints[h.wall];
+            let response = map.gains(h.uv, tangent, cosine, reduced * speed, &self.reflection);
+            for (g, v) in gains.iter_mut().zip(response) {
+                *g *= v;
+            }
+        }
+        gains
     }
     pub fn name(&self, id: u8) -> &str {
         &self.names[id as usize]
@@ -302,6 +355,46 @@ mod tests {
         invalid["faces"][0]["regions"][0]["polygon"] =
             serde_json::json!([[0, 0], [3, 2], [0, 2], [2, 0]]);
         assert!(SurfaceModel::parse(&invalid, [7., 6., 3.2]).is_err());
+    }
+
+    #[test]
+    fn fresnel_area_tracks_wavelength_and_preserves_visible_material_priority() {
+        let mut v = fixture()["surface_model"].clone();
+        v["materials"] = serde_json::json!([
+            {"id":"hard","absorption":[0,0,0,0,0,0,0,0],"scattering":[0,0,0,0,0,0,0,0]},
+            {"id":"soft","absorption":[1,1,1,1,1,1,1,1],"scattering":[0,0,0,0,0,0,0,0]}
+        ]);
+        for face in v["faces"].as_array_mut().unwrap() {
+            *face = serde_json::json!({"material":"hard"});
+        }
+        let patch =
+            serde_json::json!({"material":"soft","polygon":[[0.,0.],[2.,0.],[2.,4.],[0.,4.]]});
+        v["faces"][0]["regions"] = serde_json::json!([patch, patch]);
+        let mut m = SurfaceModel::parse(&v, [4.; 3]).unwrap();
+        m.prepare_footprints([4.; 3]).unwrap();
+        let gain = |x| m.footprints[0].gains([x, 2.], [1., 0.], 1., 125., &m.reflection);
+        for value in gain(2.) {
+            assert!((value - 0.5).abs() < 1e-5);
+        }
+        assert!((gain(2.00001)[0] - gain(1.99999)[0]).abs() < 2e-5);
+        let at = gain(2.3);
+        let expected =
+            0.5 + (0.3_f64.asin() + 0.3 * (1. - 0.3_f64.powi(2)).sqrt()) / std::f64::consts::PI;
+        assert!((f64::from(at[0]) - expected).abs() < 1e-6);
+        assert!(at[7] > 0.99999);
+        // A later hard polygon removes part of the soft patch.
+        v["faces"][0]["regions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "material":"hard","polygon":[[0.,0.],[1.,0.],[1.,4.],[0.,4.]]
+            }));
+        let mut m = SurfaceModel::parse(&v, [4.; 3]).unwrap();
+        m.prepare_footprints([4.; 3]).unwrap();
+        assert!(
+            (m.footprints[0].gains([1., 2.], [0., 1.], 1., 125., &m.reflection)[7] - 0.5).abs()
+                < 1e-5
+        );
     }
     #[test]
     fn unfolded_hits_match_the_image_counts_including_coincident_edges() {

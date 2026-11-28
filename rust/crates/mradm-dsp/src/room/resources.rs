@@ -220,11 +220,27 @@ pub struct RoomProfile {
     pub late_taps: usize,
     pub late: Vec<f32>,
     pub late_directions: Vec<Vec3>,
+    /// Absolute shoebox coordinates of independently traced diffuse fields.
+    pub field_anchors: Vec<Vec3>,
+    /// Source-major, direction-major scattered early FIRs from direct arrival.
+    pub early_scatter: Vec<f32>,
     pub eq: Vec<f32>,
     pub propagation_phases: Vec<f32>,
 }
 
 impl RoomProfile {
+    pub fn kind(&self) -> &'static str {
+        if !self.field_anchors.is_empty() {
+            "hybrid-shoebox-spatial-v1"
+        } else if self.surfaces.is_some() {
+            "hybrid-shoebox-v2"
+        } else {
+            "hybrid-shoebox-v1"
+        }
+    }
+    pub fn field_inputs(&self) -> usize {
+        self.field_anchors.len().max(1)
+    }
     pub fn parse(
         bytes: &[u8],
         mut read: impl FnMut(&str, usize) -> Result<Vec<u8>>,
@@ -232,7 +248,11 @@ impl RoomProfile {
         let value = manifest_kinds(
             bytes,
             "mradm.room",
-            &["hybrid-shoebox-v1", "hybrid-shoebox-v2"],
+            &[
+                "hybrid-shoebox-v1",
+                "hybrid-shoebox-v2",
+                "hybrid-shoebox-spatial-v1",
+            ],
         )?;
         if value["source_directivity"] != "cosine2-listener" {
             return Err(Error::Unsupported("Unsupported room source directivity"));
@@ -274,14 +294,30 @@ impl RoomProfile {
             return Err(invalid());
         }
         let mut absorption = [[0.; 8]; 6];
-        let surfaces = if value["kind"] == "hybrid-shoebox-v2" {
+        let spatial = value["kind"] == "hybrid-shoebox-spatial-v1";
+        if spatial && late_predelay > early_fade[0] {
+            return Err(invalid());
+        }
+        let surfaces = if spatial || value["kind"] == "hybrid-shoebox-v2" {
             if value.get("absorption").is_some() {
                 return Err(invalid());
             }
-            Some(super::surfaces::SurfaceModel::parse(
-                &value["surface_model"],
-                dimensions,
-            )?)
+            let mut model =
+                super::surfaces::SurfaceModel::parse(&value["surface_model"], dimensions)?;
+            if spatial {
+                if let Some(centres) = value["surface_model"].get("band_centres_hz")
+                    && !(centres.as_array().is_some_and(|b| {
+                        b.len() == 8
+                            && b.iter()
+                                .enumerate()
+                                .all(|(i, f)| f.as_f64() == Some((125u32 << i) as f64))
+                    }))
+                {
+                    return Err(invalid());
+                }
+                model.prepare_footprints(dimensions)?;
+            }
+            Some(model)
         } else {
             let walls = value["absorption"]
                 .as_array()
@@ -308,15 +344,60 @@ impl RoomProfile {
         }
         let band_taps = shape[1];
         let band_offset = integer(&value["band_filter_offset"], band_taps - 1)?;
-        let (shape, late) = Array::f32(&assets["late"], &mut read)?;
-        if shape.len() != 2
-            || shape[0] > 64
-            || shape[1] > value["sample_rate"].as_u64().unwrap() as usize * 10
-        {
+        let mut field_anchors = Vec::new();
+        if spatial {
+            let points = value["field_anchors_metres"]
+                .as_array()
+                .filter(|v| (2..=64).contains(&v.len()))
+                .ok_or_else(invalid)?;
+            for point in points {
+                let p = vec3(point)?;
+                if (0..3)
+                    .any(|i| p[i] < clearance - 1e-6 || p[i] > dimensions[i] - clearance + 1e-6)
+                    || crate::geometry::norm(crate::geometry::sub(p, listener))
+                        < minimum_distance - 1e-6
+                    || field_anchors
+                        .iter()
+                        .any(|&q| crate::geometry::norm(crate::geometry::sub(p, q)) < 1e-6)
+                {
+                    return Err(invalid());
+                }
+                field_anchors.push(p);
+            }
+        } else if value.get("field_anchors_metres").is_some() {
             return Err(invalid());
         }
-        let count = shape[0];
-        let late_taps = shape[1];
+        let (shape, late) = Array::f32(&assets["late"], &mut read)?;
+        let (count, late_taps) = match shape.as_slice() {
+            [d, t] if !spatial => (*d, *t),
+            [a, d, t] if spatial && *a == field_anchors.len() => (*d, *t),
+            _ => return Err(invalid()),
+        };
+        if count > 64 || late_taps > value["sample_rate"].as_u64().unwrap() as usize * 10 {
+            return Err(invalid());
+        }
+        let early_scatter = if spatial {
+            let onset = (late_predelay * number(&value["sample_rate"])?).ceil() as usize;
+            if onset > late_taps
+                || late
+                    .chunks_exact(late_taps)
+                    .any(|row| row[..onset].iter().any(|&v| v != 0.))
+            {
+                return Err(invalid());
+            }
+            let (shape, values) = Array::f32(&assets["early_scatter"], &mut read)?;
+            if shape.len() != 3
+                || shape[0] != field_anchors.len()
+                || shape[1] != count
+                || shape[2] > late_taps
+                || shape[2] > (early_fade[1] * number(&value["sample_rate"])?).ceil() as usize + 1
+            {
+                return Err(invalid());
+            }
+            values
+        } else {
+            Vec::new()
+        };
         let (shape, directions) = Array::f64(&assets["late_directions"], &mut read)?;
         if shape != [count, 3] {
             return Err(invalid());
@@ -375,6 +456,8 @@ impl RoomProfile {
             late_taps,
             late,
             late_directions,
+            field_anchors,
+            early_scatter,
             eq: eq.into_iter().map(|v| v as f32).collect(),
             propagation_phases,
         })

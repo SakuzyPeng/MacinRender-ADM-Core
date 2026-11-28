@@ -18,6 +18,58 @@ mod common;
 use common::fixture;
 
 #[test]
+fn ray_field_at_an_anchor_matches_its_independent_room_and_interpolates_in_power_of_distance() {
+    use mradm_dsp::room::{geometry::position, signal};
+    let base = fixture();
+    let mut profile = (*base.room.profile).clone();
+    let points = [[-1., 0., 0.], [1., 0., 0.]];
+    let sources = points.map(|p| position(&profile, p, 1., [1., 0., 0.]).unwrap());
+    profile.field_anchors = sources.iter().map(|s| s.point).collect();
+    let count = profile.late_directions.len();
+    let taps = profile.late_taps;
+    profile.late = vec![0.; 2 * count * taps];
+    profile.early_scatter = vec![0.; 2 * count * 50];
+    for i in 0..2 {
+        let channel = [1, 4][i];
+        profile.late[(i * count + channel) * taps + 1600 + i * 200] = 0.7;
+        profile.early_scatter[(i * count + channel) * 50 + 20 + i * 15] = 0.1;
+    }
+    let combined =
+        Arc::new(PreparedRoom::new(Arc::new(profile.clone()), base.room.hrir.clone()).unwrap());
+    let separately = [0, 1].map(|i| {
+        let mut p = profile.clone();
+        p.field_anchors.clear();
+        p.early_scatter.clear();
+        p.late_predelay = 0.;
+        p.late_energy = count as f64;
+        p.late = vec![0.; count * taps];
+        let gain = (profile.late_energy / count as f64).sqrt() as f32;
+        for d in 0..count {
+            for t in 0..taps {
+                p.late[d * taps + t] = profile.late[(i * count + d) * taps + t] * gain
+                    + if t < 50 {
+                        profile.early_scatter[(i * count + d) * 50 + t]
+                    } else {
+                        0.
+                    };
+            }
+        }
+        Arc::new(PreparedRoom::new(Arc::new(p), base.room.hrir.clone()).unwrap())
+    });
+    for (p, w0) in [(points[0], 1.), (points[1], 0.), ([0., 1., 0.], 0.5)] {
+        let source = position(&profile, p, 1., [1., 0., 0.]).unwrap();
+        let a = signal::impulse(combined.clone(), source, [45., 0., 0.]).unwrap();
+        let [b, c] = separately
+            .each_ref()
+            .map(|r| signal::impulse(r.clone(), source, [45., 0., 0.]).unwrap());
+        assert!(b.iter().zip(&c).any(|(v, w)| (v - w).abs() > 0.005));
+        for ((v, x), y) in a.iter().zip(&b).zip(&c) {
+            assert!((*v - (w0 * x + (1. - w0) * y)).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
 fn spatial_lfe_keeps_emissions_on_their_speakers_across_a_mid_block_reassignment() {
     use mradm_dsp::room::calibration::{Feed, Speaker, SpeakerLayout};
     let base = fixture();

@@ -106,7 +106,7 @@ def main():
     args = ap.parse_args()
     root = args.room.parent
     base = json.loads(args.room.read_text(encoding="utf-8"))
-    if base["kind"] != "hybrid-shoebox-v2":
+    if base["kind"] not in ("hybrid-shoebox-v2", "hybrid-shoebox-spatial-v1"):
         raise ValueError("expected the zoned reference room")
     definition = json.loads((root / "definition.json").read_text(encoding="utf-8"))
     variants = {k: copy.deepcopy(base) for k in ("base", "rotated", "traps_removed", "panel_moved")}

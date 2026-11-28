@@ -63,7 +63,7 @@ def validate(late, room):
     """Resolve defaults and check every field before any output exists."""
     if not isinstance(late, dict) or late.get("generator") != GENERATOR:
         raise RayEnergyError("late.generator must be ray-energy-v1")
-    zoned = room.get("kind") == "hybrid-shoebox-v2"
+    zoned = room.get("kind") in ("hybrid-shoebox-v2", "hybrid-shoebox-spatial-v1")
     required = [key for key in REQUIRED if not zoned or key != "materials"]
     unknown = set(late) - set(required) - set(DEFAULTS)
     missing = [key for key in required if key not in late]
@@ -195,19 +195,24 @@ def reference_transfer_energy(histogram, sources, distance):
 def late_level_reference(summary, distance, rate, field, eq, send_energy):
     """Compare incoherent directional FIR power and rays on the same direct reference."""
     target = reference_transfer_energy(summary["energy"]["histogram"], summary["sources"], distance)
-    count, taps = field.shape
+    field = np.asarray(field)
+    banks = field[None, :, :] if field.ndim == 2 else field
+    sources, count, taps = banks.shape
     n = 1 << (max(taps, len(eq), rate) - 1).bit_length()
     hz = np.fft.rfftfreq(n, 1 / rate)
     active = (hz >= 20) & (hz <= 20000)
     f = hz[active]
     power = np.zeros_like(f)
-    coherent = np.zeros_like(f, dtype=complex)
-    for row in field:
-        transfer = np.fft.rfft(np.asarray(row, dtype=np.float64), n)[active]
-        power += abs(transfer) ** 2
-        coherent += transfer
-    power /= count
-    omni_power = abs(coherent) ** 2 / count
+    omni_power = np.zeros_like(f)
+    for bank in banks:
+        coherent = np.zeros_like(f, dtype=complex)
+        for row in bank:
+            transfer = np.fft.rfft(np.asarray(row, dtype=np.float64), n)[active]
+            power += abs(transfer) ** 2
+            coherent += transfer
+        omni_power += abs(coherent) ** 2
+    power /= count * sources
+    omni_power /= count * sources
     # Use common EQ on the emitted pink reference and on both late models.
     w = abs(np.fft.rfft(eq, n)[active]) ** 2 / f
     edges = np.r_[20, 125 * 2. ** (np.arange(7) + 0.5), 20000]
@@ -270,7 +275,7 @@ def scattering_groups(scattering):
     return sorted(groups.values())
 
 
-def trace_source(config, room, position, rng, bands=tuple(range(BANDS))):
+def trace_source(config, room, position, rng, bands=tuple(range(BANDS)), *, track_scatter=False):
     """One source's reflected receiver crossings: times, arrival directions and band energies.
 
     `bands` share the same scattering on every wall. Every wall hit multiplies by 1 - α_b and is
@@ -297,8 +302,10 @@ def trace_source(config, room, position, rng, bands=tuple(range(BANDS))):
     energy = np.full((rays, len(bands)), initial)
     elapsed = np.zeros(rays)
     reflected = np.zeros(rays, dtype=bool)
+    scattered = np.zeros(rays, dtype=bool) if track_scatter else None
     stalled = np.zeros(rays, dtype=np.int64)
     times, arrivals, energies = [], [], []
+    scattered_hits = []
     rows = np.arange(rays)
     surfaces = config.get("_surfaces")
     while len(rows):
@@ -332,6 +339,8 @@ def trace_source(config, room, position, rng, bands=tuple(range(BANDS))):
                 times.append(elapsed[selected] + middle / speed)
                 arrivals.append(-direction[selected])
                 energies.append(band)
+                if track_scatter:
+                    scattered_hits.append(scattered[selected])
         origin = origin + step[:, None] * direction
         elapsed = elapsed + step / speed
         if air.any():
@@ -343,6 +352,8 @@ def trace_source(config, room, position, rng, bands=tuple(range(BANDS))):
         slot = surfaces.bindings(wall, origin) if surfaces is not None else wall
         energy = energy * reflection[slot]
         diffuse = rng.random(len(rows)) < scattering[slot]
+        if track_scatter:
+            scattered |= diffuse
         specular = ~diffuse
         direction[index[specular], axis[specular]] *= -1.
         if diffuse.any():
@@ -363,9 +374,15 @@ def trace_source(config, room, position, rng, bands=tuple(range(BANDS))):
         alive = (elapsed <= limit) & (energy.max(axis=1) >= TERMINATION * initial)
         rows, origin, direction = rows[alive], origin[alive], direction[alive]
         energy, elapsed, reflected, stalled = energy[alive], elapsed[alive], reflected[alive], stalled[alive]
+        if track_scatter:
+            scattered = scattered[alive]
     if not times:
-        return np.zeros(0), np.zeros((0, 3)), np.zeros((0, len(bands)))
-    return np.concatenate(times), np.concatenate(arrivals), np.concatenate(energies)
+        result = np.zeros(0), np.zeros((0, 3)), np.zeros((0, len(bands)))
+    else:
+        result = np.concatenate(times), np.concatenate(arrivals), np.concatenate(energies)
+    if track_scatter:
+        return (*result, np.concatenate(scattered_hits) if scattered_hits else np.zeros(0, dtype=bool))
+    return result
 
 
 def soft_directions(arrivals, directions, kappa):
@@ -540,7 +557,7 @@ def _enough_hits(energy, square_sum, minimum):
     return square_sum > 0. and energy * energy >= minimum * square_sum
 
 
-def windowed_tail(energy, squares, width, minimum):
+def windowed_tail(energy, squares, width, minimum, *, borrow_preceding=False):
     """Return the pooled band envelope, its diagnostics and the start bin of each budget window."""
     count = len(energy)
     occupied = np.flatnonzero(energy)
@@ -565,6 +582,14 @@ def windowed_tail(energy, squares, width, minimum):
         windows[-1] = [windows[-1][0], last[1], windows[-1][2] + last[2], windows[-1][3] + last[3]]
     result = energy.copy()
     total, square = windows[-1][2:]
+    # A single-source tail can have fewer effective rays than one window.
+    # Extend that window into its measured neighbour before fitting a slope.
+    if borrow_preceding and len(windows) == 1:
+        while seam > 1 and not _enough_hits(total, square, minimum):
+            seam -= 1
+            total += energy[seam]
+            square += squares[seam]
+        windows[0] = [seam, end, total, square]
     if not _enough_hits(total, square, minimum):
         fraction = float(total / energy.sum())
         hits = float(total ** 2 / square) if square > 0. else 0.
@@ -584,7 +609,14 @@ def windowed_tail(energy, squares, width, minimum):
     for i, (first, stop, total) in enumerate(spans):
         rates = [_pair_rate(spans[j], spans[j + 1]) for j in (i - 1, i) if 0 <= j < len(spans) - 1]
         # A single supported window still has a measured neighbour just before the seam.
-        rate = float(np.mean(rates)) if rates else _pair_rate((seam - 1, seam, energy[seam - 1]), spans[i])
+        if rates:
+            rate = float(np.mean(rates))
+        else:
+            previous = occupied[occupied < seam]
+            if not previous.size:
+                return energy.copy(), dict(status="measured"), np.arange(count)
+            j = previous[-1]
+            rate = _pair_rate((j, j+1, energy[j]), spans[i])
         weights = np.exp(-rate * np.arange(stop - first, dtype=np.float64))
         result[first:stop] = total * (weights / weights.sum())
     starts = [*range(seam), *(first for first, _, _ in spans)]
@@ -601,19 +633,22 @@ def tail(energy, squares, width, minimum):
     return shape, info
 
 
-def distribute_directions(energy, squares, hits, shape, starts, minimum):
+def distribute_directions(energy, squares, hits, shape, starts, minimum, *, source_prior=False):
     """Allocate each pooled window's energy across directions, keeping reliable observations."""
     directions, bins = energy.shape
     seams = np.full(directions, bins)
     for d in range(directions):
         if energy[d].any():
+            if source_prior and not _runs((hits[d] >= minimum) & (energy[d] > 0)).any():
+                seams[d] = 0
+                continue
             seam = _seam(energy[d], hits[d], minimum)
             if seam is not None:
                 seams[d] = seam
 
     observed = np.add.reduceat(energy, starts, axis=1)
     support = effective_hits(observed, np.add.reduceat(squares, starts, axis=1))
-    previous = np.zeros(directions)
+    previous = energy.sum(axis=1) / energy.sum() if source_prior else np.zeros(directions)
     smoothed = np.zeros(directions, dtype=int)
     finished = np.zeros_like(energy)
     for i, (first, stop) in enumerate(zip(starts, np.append(starts[1:], bins))):
@@ -638,7 +673,8 @@ def distribute_directions(energy, squares, hits, shape, starts, minimum):
     return finished, seams, smoothed
 
 
-def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=None):
+def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=None, *,
+               origin=0., normalize=True, taper=True):
     """Seeded band noise under each (direction, band) envelope; one common energy calibration.
 
     The template bands sum to a delta, so filtered unit noise keeps each band's share of a flat
@@ -646,10 +682,17 @@ def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=
     white late field.
     """
     directions, band_count, bins = energy.shape
-    frames = int(round(duration * sample_rate))
-    samples = np.arange(frames, dtype=np.float64) / sample_rate
+    frames = int(round((duration + origin) * sample_rate))
+    samples = np.arange(frames, dtype=np.float64) / sample_rate - origin
     centres = (np.arange(bins) + 0.5) * width
     field = np.zeros((directions, frames), dtype=np.float64)
+    if not normalize:
+        active = samples >= 0.
+        index = np.minimum((samples[active] / width).astype(int), bins - 1)
+        taper_window = np.ones(frames)
+        if taper:
+            fade = min(sample_rate // 200, frames)
+            taper_window[-fade:] = np.linspace(1., 0., fade)
     for channel in range(directions):
         for band in range(band_count):
             length = frames + bands.shape[1] - 1
@@ -658,16 +701,31 @@ def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=
             else:
                 # Share the audible excitation with the 48 kHz pack. The independent
                 # upper octave is shifted to 24..48 kHz. Filter each at its native rate.
-                base_length = round(duration * 48000) + (bands.shape[1] + 1) // 2 - 1
+                base_length = round((duration + origin) * 48000) + (bands.shape[1] + 1) // 2 - 1
                 low = resample_poly(rng.standard_normal(base_length), 2, 1, window=('kaiser', 8.6))
                 high = resample_poly(ultrasonic_rng.standard_normal(base_length), 2, 1, window=('kaiser', 8.6))
                 high[1::2] *= -1.
                 noise = np.pad((low + high) / np.sqrt(2.), (1, max(0, length - len(low) - 1)))[:length]
             filtered = fftconvolve(noise, bands[band], mode="valid")
             envelope = np.interp(samples, centres, np.sqrt(energy[channel, band] / width))
-            field[channel] += filtered * envelope
-    fade_frames = min(sample_rate // 200, frames)
-    field[:, -fade_frames:] *= np.linspace(1., 0., fade_frames, dtype=np.float64)
+            if normalize:
+                field[channel] += filtered * envelope
+            else:
+                # Realize each observed time/direction/band energy with the
+                # white-input power of its synthesis filter. Empty bins stay
+                # silent, including the bins preceding an early scattered hit.
+                carrier = (filtered * envelope * taper_window)[active]
+                measured = np.bincount(index, carrier ** 2, minlength=bins)
+                wanted = energy[channel, band] * np.dot(bands[band], bands[band])
+                scale = np.sqrt(np.divide(wanted, measured, out=np.zeros(bins), where=measured > 0))
+                field[channel, active] += carrier * scale[index]
+    if origin:
+        field[:, samples < 0] = 0.
+    if not normalize:
+        return field
+    if taper:
+        fade_frames = min(sample_rate // 200, frames)
+        field[:, -fade_frames:] *= np.linspace(1., 0., fade_frames, dtype=np.float64)
     mean_energy = np.mean(np.sum(field * field, axis=1))
     if not np.isfinite(mean_energy) or mean_energy <= 0:
         raise RayEnergyError("late field has no finite energy")

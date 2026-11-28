@@ -156,7 +156,7 @@ pub(crate) fn description(
     let room = &prepared.room;
     let mut value = serde_json::json!({"schema":"mradm.room-prepared","version":1,
         "room_manifest_version": if room.profile.calibration.is_some() { 2 } else { 1 },
-        "kind": if room.profile.surfaces.is_some() { "hybrid-shoebox-v2" } else { "hybrid-shoebox-v1" },
+        "kind":room.profile.kind(),
         "id":room.profile.id,"name":room.profile.name,"room_hash":room.profile.identity,
         "quality":room.quality.name(),"processing_policy":room.quality.policy(),
         "reflection_update_frames":room.quality.reflection_frames_at(room.profile.sample_rate),
@@ -193,6 +193,9 @@ pub(crate) fn description(
                 });
             }
         }
+    }
+    if !room.profile.field_anchors.is_empty() {
+        value["field_anchors_metres"] = serde_json::json!(room.profile.field_anchors);
     }
     if let Some(collection) = &room.hrir.data.collection {
         value["hrtf_collection"] = collection.summary();

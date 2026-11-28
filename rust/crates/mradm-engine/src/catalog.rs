@@ -280,6 +280,13 @@ pub fn room() -> Backend {
                 &rates,
                 true,
             ),
+            mode(
+                "hybrid-shoebox-spatial-v1",
+                "Source-dependent ray field (CPU)",
+                &["binaural"],
+                &rates,
+                false,
+            ),
         ],
         qualities: vec![
             mode("exact", "精确", &["binaural"], &rates, true),

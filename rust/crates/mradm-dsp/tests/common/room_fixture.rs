@@ -170,6 +170,8 @@ fn build_fixture(quality: Quality, collection: bool, rate: u32) -> Arc<PreparedS
         late_taps: 2301,
         late,
         late_directions: directions,
+        field_anchors: Vec::new(),
+        early_scatter: Vec::new(),
         eq: vec![1., 0., 0., 0.05],
         propagation_phases: phases,
     });

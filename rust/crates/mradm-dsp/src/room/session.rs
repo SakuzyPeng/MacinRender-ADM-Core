@@ -59,7 +59,8 @@ impl PreparedSet {
         {
             for sub in pair {
                 let p = geometry::position(&room.profile, sub.position, 1., [1., 0., 0.])?;
-                if p.constrained {
+                let requested = crate::geometry::norm(sub.position.map(f64::from));
+                if (p.distance - requested).abs() > 1e-6 {
                     return Err(Error::InvalidArgument(
                         "Spatial LFE position outside the usable room",
                     ));
@@ -727,7 +728,7 @@ struct Voice {
     samples: [WeightedPosition; MAX_SAMPLES],
     direct: [f32; BLOCK * 2],
     early: [f32; BLOCK * 2],
-    send: [f32; BLOCK],
+    send: Vec<f32>,
 }
 
 impl Voice {
@@ -741,7 +742,7 @@ impl Voice {
             samples: [WeightedPosition::default(); MAX_SAMPLES],
             direct: [0.; BLOCK * 2],
             early: [0.; BLOCK * 2],
-            send: [0.; BLOCK],
+            send: vec![0.; BLOCK * room.profile.field_inputs()],
         })
     }
 
@@ -1297,7 +1298,7 @@ impl super::workers::Work for Mutex<BlockJob> {
 struct InstanceOutput {
     field: WorldTail,
     lfe: Long,
-    send: [f32; BLOCK],
+    send: Vec<f32>,
     lfe_input: [f32; BLOCK],
     lfe_output: [f32; BLOCK],
     direct: [f32; 2 * BLOCK],
@@ -1345,8 +1346,8 @@ impl InstanceOutput {
                     }
                 }
             } else {
-                for i in 0..BLOCK {
-                    self.send[i] += group.voices[*index].send[i];
+                for (out, v) in self.send.iter_mut().zip(&group.voices[*index].send) {
+                    *out += v;
                 }
             }
         }
@@ -1401,8 +1402,10 @@ impl InstanceOutput {
                 }
             } else {
                 let voice = &group.voices[*index];
+                for (out, v) in self.send.iter_mut().zip(&voice.send) {
+                    *out += v;
+                }
                 for i in 0..BLOCK {
-                    self.send[i] += voice.send[i];
                     for ear in 0..2 {
                         let at = ear * BLOCK + i;
                         self.direct[at] += voice.direct[at];
@@ -1585,7 +1588,7 @@ impl Instance {
             output: Arc::new(Mutex::new(InstanceOutput {
                 field: WorldTail::new_field(prepared.room.clone())?,
                 lfe: Long::new(prepared.lfe.clone())?,
-                send: [0.; BLOCK],
+                send: vec![0.; BLOCK * prepared.room.profile.field_inputs()],
                 lfe_input: [0.; BLOCK],
                 lfe_output: [0.; BLOCK],
                 direct: [0.; 2 * BLOCK],

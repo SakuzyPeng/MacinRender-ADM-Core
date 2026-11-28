@@ -67,6 +67,18 @@ def eyring(alpha):
 
 
 class Physics(unittest.TestCase):
+    def test_scatter_history_reports_only_paths_after_a_scattering_bounce(self):
+        for coefficient in (0., 1.):
+            config = ray.validate(definition(rays=5000, duration_seconds=.1,
+                                  materials=dict(absorption=[[.3]*8]*6, scattering=[[coefficient]*8]*6)), ROOM)
+            point = ray.source_positions(config, ROOM, TOOLS)[0]
+            def arrivals(track):
+                return ray.trace_source(config, ROOM, point, np.random.default_rng(3), [0], track_scatter=track)
+            plain, tracked = arrivals(False), arrivals(True)
+            for a, b in zip(plain, tracked):
+                np.testing.assert_array_equal(a, b)
+            self.assertTrue(len(tracked[3]) > 0 and np.all(tracked[3] == bool(coefficient)))
+
     def test_ray_level_matches_one_image_source_and_is_independent_of_source_count(self):
         # Only the X- wall reflects. Both source and image are on-axis, all
         # other reflected paths are absorbed. Compare with the native 1/r law.
@@ -447,6 +459,8 @@ class Generator(unittest.TestCase):
         if surface_model is not None:
             del content["absorption"]
             content.update(version=2, surface_model=surface_model, common_eq=[[0, 0], [100, -1], [1000, 0]])
+        if "kind" in room_changes:
+            content["kind"] = room_changes["kind"]
         definition_file.write_text(json.dumps(content))
         output = self.root / name
         process = subprocess.run([sys.executable, "-B", str(TOOLS / "generate-room.py"), "--template-package",
@@ -519,6 +533,30 @@ class Generator(unittest.TestCase):
         row = ray.late_level_reference(manifest["generation"]["ray_energy"], manifest["reference_distance"],
                                        manifest["sample_rate"], asset("late"), asset("eq"), manifest["late_energy"])
         self.assertAlmostEqual(row["pink_directional_minus_ray_db"], 0, places=10)
+
+    def test_spatial_generator_separates_early_scatter_and_preserves_source_dependence(self):
+        model = json.loads((ROOT / "tests/fixtures/room/variant-manifests/zoned-room.json").read_bytes())["surface_model"]
+        late = self.small(min_hits_per_bin=2, histogram_seconds=.008, source_positions=SOURCES)
+        del late["materials"]
+        for scattering in (0., 1.):
+            for material in model["materials"]:
+                material.update(scattering=[scattering]*8, absorption=[.18]*8, law="lambert")
+            run, out = self.run_generator(f"spatial-{scattering}", late, surface_model=model,
+                                          kind="hybrid-shoebox-spatial-v1", early_fade_seconds=[.018, .025])
+            self.assertEqual(run.returncode, 0, run.stderr)
+            room = json.loads((out / "room.json").read_bytes())
+            self.assertEqual(len(room["field_anchors_metres"]), 2)
+            def read(name):
+                asset = room["assets"][name]
+                return np.fromfile(out / asset["file"], dtype=asset["dtype"]).reshape(asset["shape"])
+            early, field = read("early_scatter"), read("late")
+            self.assertEqual(bool(early.any()), bool(scattering))
+            self.assertFalse(field[:, :, :864].any())
+            self.assertFalse(np.array_equal(field[0], field[1]))
+            for p in json.loads((out / "generation-report.json").read_bytes())["positions"]:
+                e = p["energy"]
+                np.testing.assert_allclose(np.add(e["early_scattered"], e["early_specular"]) + e["histogram"], e["raw"])
+                np.testing.assert_allclose(e["early_specular" if scattering else "early_scattered"], 0., atol=1e-12)
 
     def test_missing_optional_hrir_leaves_the_destination_available_for_retry(self):
         (self.template / self.template_room["default_hrir"]).unlink()

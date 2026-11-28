@@ -174,7 +174,7 @@ build/release/mradm room-check /path/room.json --hrir /path/new-hrir/hrir.json
 Python 回归：`python3 -B tests/unit/room_hrir_prepare_test.py build/release/mr_adm_room_hrir_check`。
 CMake 可用 `MR_ADM_ROOM_PREP_PYTHON` 指定已有环境，避免另外创建依赖缓存。
 
-新增算法类型需要新的 `kind` 及对应 Rust 实现；不要只修改版本字符串伪装兼容。房间加载支持 `hybrid-shoebox-v1` 与 CPU 分区房间 `hybrid-shoebox-v2`，HRIR 使用 `delay-aligned-v1`。新算法必须实现不可变准备、会话处理、
+房间加载支持 `hybrid-shoebox-v1`、CPU 分区房间 `hybrid-shoebox-v2` 和按声源位置追踪的 `hybrid-shoebox-spatial-v1`。HRIR 使用 `delay-aligned-v1`。新算法必须实现不可变准备、会话处理、
 确定尾长、reset 与双实例切换契约，并提供各平台相同资源/事件的逐位回归。
 
 性能探针 `room_bench` 新增 `--hrir SOFA_OR_MANIFEST`，支持原生 SOFA、预处理包和距离集合。

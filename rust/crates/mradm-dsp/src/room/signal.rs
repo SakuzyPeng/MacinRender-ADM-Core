@@ -69,12 +69,12 @@ impl Emitter {
                 room.profile.sample_rate,
             )?,
             send: Dynamic::reader_at_rate(
-                1,
+                room.profile.field_inputs(),
                 room.send_taps,
                 room.quality.fft(),
                 room.profile.sample_rate,
             )?,
-            send_impulse: vec![0.; room.send_taps],
+            send_impulse: vec![0.; room.send_taps * room.profile.field_inputs()],
             direct_input: [0.; BLOCK],
             wet_input: [0.; BLOCK],
             scaled: [0.; BLOCK],
@@ -440,9 +440,27 @@ struct Decoder {
     query: Option<super::hrir::TimeQuery>,
     face: usize,
     filter: Vec<f32>,
-    field: Option<LongReader>,
+    field: Vec<LongReader>,
     input: [f32; BLOCK],
     output: [f32; BLOCK * 2],
+}
+
+impl Decoder {
+    fn render_field(&mut self, histories: &[SharedLongHistory]) -> Result<()> {
+        let mut pairs = self.field.iter_mut().zip(histories);
+        let (first, history) = pairs
+            .next()
+            .ok_or(Error::InvalidArgument("Missing room field history"))?;
+        first.render(history, &mut self.input)?;
+        for (reader, history) in pairs {
+            let mut extra = [0.; BLOCK];
+            reader.render(history, &mut extra)?;
+            for (output, sample) in self.input.iter_mut().zip(extra) {
+                *output += sample;
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TailKind {
@@ -471,8 +489,8 @@ struct Decoders {
     begin: bool,
     offset: usize,
     frames: usize,
-    source: [f32; BLOCK],
-    history: Option<SharedLongHistory>,
+    source: Vec<f32>,
+    history: Vec<SharedLongHistory>,
     parallel: bool,
     kind: TailKind,
     segments: Vec<Segment>,
@@ -485,17 +503,17 @@ impl Decoders {
             super::profile::Stage::LateDecoder
         });
         if self.kind == TailKind::Field || (self.kind == TailKind::Combined && self.begin) {
-            self.history.as_mut().unwrap().begin(&self.source)?;
+            for (history, source) in self
+                .history
+                .iter_mut()
+                .zip(self.source.as_chunks::<BLOCK>().0)
+            {
+                history.begin(source)?;
+            }
         }
         if self.kind == TailKind::Field {
-            let history = self.history.as_ref().unwrap();
-            let process = |decoder: &mut Decoder| {
-                decoder
-                    .field
-                    .as_mut()
-                    .unwrap()
-                    .render(history, &mut decoder.input)
-            };
+            let history = &self.history;
+            let process = |decoder: &mut Decoder| decoder.render_field(history);
             if self.parallel && self.decoders.len() >= 8 {
                 self.decoders.par_iter_mut().try_for_each(process)?;
             } else {
@@ -508,16 +526,12 @@ impl Decoders {
         let begin = self.begin;
         let offset = self.offset;
         let frames = self.frames;
-        let history = self.history.as_ref();
+        let history = &self.history;
         let combined = self.kind == TailKind::Combined;
         let render = |(decoder, direction): (&mut Decoder, &[f64; 3])| -> Result<()> {
             if begin {
                 if combined {
-                    decoder
-                        .field
-                        .as_mut()
-                        .unwrap()
-                        .render(history.unwrap(), &mut decoder.input)?;
+                    decoder.render_field(history)?;
                 }
                 decoder
                     .convolution
@@ -571,23 +585,16 @@ impl super::workers::Work for Mutex<Decoders> {
 fn render_direction(
     decoder: &mut Decoder,
     direction: &[f64; 3],
-    current: (&mut Decoder, &SharedLongHistory, usize),
-    mut incoming: Option<(&mut Decoder, &SharedLongHistory)>,
+    current: (&mut Decoder, &[SharedLongHistory], usize),
+    mut incoming: Option<(&mut Decoder, &[SharedLongHistory])>,
     segments: &[Segment],
 ) -> Result<()> {
     let (current, current_history, current_frames) = current;
     {
         let _profile = super::profile::Guard::new(super::profile::Stage::LateField);
-        current
-            .field
-            .as_mut()
-            .unwrap()
-            .render(current_history, &mut current.input)?;
+        current.render_field(current_history)?;
         if let Some((next, history)) = incoming.as_mut() {
-            next.field
-                .as_mut()
-                .unwrap()
-                .render(history, &mut next.input)?;
+            next.render_field(history)?;
         }
     }
     for (i, value) in decoder.input.iter_mut().enumerate() {
@@ -656,7 +663,7 @@ impl WorldTail {
                 reset: true,
             });
             for decoder in &mut group.decoders {
-                decoder.field.as_mut().unwrap().enable_gpu_tail();
+                decoder.field[0].enable_gpu_tail();
             }
         }
         Ok(())
@@ -672,6 +679,7 @@ impl WorldTail {
     }
     fn new_kind(room: Arc<PreparedRoom>, kind: TailKind) -> Result<Self> {
         let count = room.field_channels();
+        let inputs = room.profile.field_inputs();
         let point_decoder = kind != TailKind::Field && room.early_channels() == 2;
         let decoders = (0..count)
             .map(|index| {
@@ -687,9 +695,11 @@ impl WorldTail {
                         None
                     },
                     field: if kind != TailKind::Decoder {
-                        Some(LongReader::new(room.late[index].clone())?)
+                        (0..inputs)
+                            .map(|i| LongReader::new(room.late[i * count + index].clone()))
+                            .collect::<Result<_>>()?
                     } else {
-                        None
+                        Vec::new()
                     },
                     query: if point_decoder {
                         Some(super::hrir::TimeQuery::new(room.decoder_hrir.clone())?)
@@ -715,9 +725,11 @@ impl WorldTail {
                 #[cfg(feature = "room-gpu-experiment")]
                 gpu_late: None,
                 history: if kind != TailKind::Decoder {
-                    Some(SharedLongHistory::new(&room.late[0])?)
+                    (0..inputs)
+                        .map(|i| SharedLongHistory::new(&room.late[i * count]))
+                        .collect::<Result<_>>()?
                 } else {
-                    None
+                    Vec::new()
                 },
                 room,
                 decoders,
@@ -727,7 +739,7 @@ impl WorldTail {
                 begin: false,
                 offset: 0,
                 frames: 0,
-                source: [0.; BLOCK],
+                source: vec![0.; inputs * BLOCK],
                 parallel: true,
                 kind,
                 segments: Vec::with_capacity(BLOCK),
@@ -750,12 +762,12 @@ impl WorldTail {
             if let Some(convolution) = &mut decoder.convolution {
                 convolution.reset();
             }
-            if let Some(field) = &mut decoder.field {
+            for field in &mut decoder.field {
                 field.reset();
             }
         }
         group.initialized = false;
-        if let Some(history) = &mut group.history {
+        for history in &mut group.history {
             history.reset();
         }
         group.changed = false;
@@ -784,11 +796,8 @@ impl WorldTail {
         self.render_range(0, BLOCK, output)
     }
     pub fn begin(&mut self, input: &[f32]) -> Result<()> {
-        if input.len() != BLOCK {
-            return Err(Error::InvalidArgument("Invalid late-field input"));
-        }
         let mut group = self.group.lock().unwrap();
-        if group.kind != TailKind::Combined {
+        if group.kind != TailKind::Combined || input.len() != group.source.len() {
             return Err(Error::InvalidArgument("Invalid combined late decoder"));
         }
         group.source.copy_from_slice(input);
@@ -800,7 +809,7 @@ impl WorldTail {
         {
             let mut group = self.group.lock().unwrap();
             if group.kind != TailKind::Field
-                || input.len() != BLOCK
+                || input.len() != group.source.len()
                 || output.len() != group.decoders.len() * BLOCK
             {
                 return Err(Error::InvalidArgument("Invalid room field buffers"));
@@ -828,7 +837,7 @@ impl WorldTail {
     /// directional FIRs are rendered by the decoder's `render_world` pass.
     pub fn begin_field(&mut self, input: &[f32]) -> Result<()> {
         let mut group = self.group.lock().unwrap();
-        if group.kind != TailKind::Field || input.len() != BLOCK {
+        if group.kind != TailKind::Field || input.len() != group.source.len() {
             return Err(Error::InvalidArgument("Invalid room field buffers"));
         }
         #[cfg(feature = "room-gpu-experiment")]
@@ -847,11 +856,11 @@ impl WorldTail {
                         for (decoder, ready) in
                             decoders.iter_mut().zip(gpu.ready.as_chunks::<2048>().0)
                         {
-                            decoder.field.as_mut().unwrap().install_gpu_tail(ready)?;
+                            decoder.field[0].install_gpu_tail(ready)?;
                         }
                     }
                 }
-                let history = history.as_mut().unwrap();
+                let history = &mut history[0];
                 history.begin(input)?;
                 if let Some(row) = history.gpu_tail_row() {
                     gpu.backend.submit(row, gpu.reset)?;
@@ -861,7 +870,10 @@ impl WorldTail {
                 return Ok(());
             }
         }
-        group.history.as_mut().unwrap().begin(input)
+        for (history, plane) in group.history.iter_mut().zip(input.as_chunks::<BLOCK>().0) {
+            history.begin(plane)?;
+        }
+        Ok(())
     }
     /// Decoder kind: one pass over world directions per canonical block. Each
     /// direction renders the current (and incoming) field after `begin_field`,
@@ -933,7 +945,7 @@ impl WorldTail {
             history: current_history,
             ..
         } = &mut *current;
-        let current_history = current_history.as_ref().unwrap();
+        let current_history = current_history.as_slice();
         let parallel = in_pool && count >= 8;
         if let Some(next) = incoming.as_deref_mut() {
             let Decoders {
@@ -941,7 +953,7 @@ impl WorldTail {
                 history: next_history,
                 ..
             } = next;
-            let next_history = next_history.as_ref().unwrap();
+            let next_history = next_history.as_slice();
             let task = |(((decoder, direction), current), next): (
                 ((&mut Decoder, &[f64; 3]), &mut Decoder),
                 &mut Decoder,
@@ -1086,7 +1098,7 @@ pub fn impulse(
     let wet_gain = [1.; BLOCK];
     let mut direct = [0.; BLOCK * 2];
     let mut early = [0.; BLOCK * 2];
-    let mut send = [0.; BLOCK];
+    let mut send = vec![0.; BLOCK * room.profile.field_inputs()];
     let mut late = [0.; BLOCK * 2];
     input[0] = 1.;
     for start in (0..frames).step_by(BLOCK) {

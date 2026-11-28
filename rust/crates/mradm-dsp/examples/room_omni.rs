@@ -100,17 +100,41 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut field = WorldTail::new(room.clone())?;
     field.set_parallel(false);
     field.update([0.; 3])?;
+    let mut scattered = if profile.field_anchors.is_empty() {
+        None
+    } else {
+        // Isolate the short stochastic field using the same native convolution
+        // and receiver. The runtime combines its FIR with the late FIR once.
+        let mut early_only = (*profile).clone();
+        early_only.late_energy = 0.;
+        early_only.late_taps = early_only.early_scatter.len()
+            / (early_only.field_inputs() * early_only.late_directions.len());
+        early_only.late.truncate(early_only.early_scatter.len());
+        let p = Arc::new(PreparedRoom::new(Arc::new(early_only), room.hrir.clone())?);
+        let mut early = WorldTail::new(p)?;
+        early.set_parallel(false);
+        early.update([0.; 3])?;
+        Some(early)
+    };
     let frames = room.history_frames() + 1;
     let mut result = vec![0f32; frames * 3];
     let mut input = [0.; BLOCK];
     let mut direct = [0.; BLOCK * 2];
     let mut early = direct;
     let mut late = direct;
-    let mut send = input;
+    let mut scatter = direct;
+    let mut send = vec![0.; BLOCK * profile.field_inputs()];
     input[0] = 1.;
     for start in (0..frames).step_by(BLOCK) {
         emitter.process(&input, &[1.; BLOCK], &mut direct, &mut early, &mut send)?;
         field.process(&send, &mut late)?;
+        if let Some(scattered) = &mut scattered {
+            scattered.process(&send, &mut scatter)?;
+            for ((e, l), s) in early.iter_mut().zip(&mut late).zip(scatter) {
+                *e += s;
+                *l -= s;
+            }
+        }
         for i in 0..BLOCK.min(frames - start) {
             // The two omni channels must be identical, regardless of direction.
             if direct[i].to_bits() != direct[BLOCK + i].to_bits()
@@ -140,12 +164,22 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             for h in &hits[..image.order] {
                 hit_info.push(serde_json::json!({"face":h.wall,"uv_m":h.uv,"material":surfaces.name(h.material)}));
             }
-            gains = surfaces.gains(&surfaces.key(
-                profile.dimensions,
-                profile.listener,
-                position,
-                *image,
-            ));
+            gains = if surfaces.uses_footprints() {
+                surfaces.footprint_gains(
+                    profile.dimensions,
+                    profile.listener,
+                    position,
+                    *image,
+                    profile.speed,
+                )
+            } else {
+                surfaces.gains(&surfaces.key(
+                    profile.dimensions,
+                    profile.listener,
+                    position,
+                    *image,
+                ))
+            };
         } else {
             for (wall, count) in image.walls.iter().enumerate() {
                 for (band, gain) in gains.iter_mut().enumerate() {

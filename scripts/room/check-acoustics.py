@@ -301,6 +301,13 @@ def main():
                       if actual[method] is not None and expected[method] is not None]
             reference_errors[method] = dict(valid_pairs=len(deltas), max_seconds=max(deltas, default=None))
         report['late_comparison']['native_vs_authored'] = reference_errors
+    spatial = room.get('generation', {}).get('spatial_ray_energy')
+    if spatial:
+        import ray_energy
+        report['late_level_reference'] = ray_energy.late_level_reference(
+            spatial, room['reference_distance'], RATE, asset(room, args.room.parent, 'late'),
+            asset(room, args.room.parent, 'eq'), room['late_energy'])
+        report['early_analysis_scope'] = 'Native early PCM includes scattered arrivals. The geometric reflection limit uses specular image sources.'
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8')
     print(json.dumps({'passed': report['passed'], 'rt_failures': [r['label'] for r in results if not r['rt_passed']],
                       'frequency_failures': [r['label'] for r in results if not r['frequency_passed']],

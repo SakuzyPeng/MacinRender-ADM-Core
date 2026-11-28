@@ -336,6 +336,18 @@
             96000
           ],
           "supports_realtime": true
+        },
+        {
+          "display_name": "Source-dependent ray field (CPU)",
+          "id": "hybrid-shoebox-spatial-v1",
+          "layouts": [
+            "binaural"
+          ],
+          "sample_rates": [
+            48000,
+            96000
+          ],
+          "supports_realtime": false
         }
       ],
       "qualities": [

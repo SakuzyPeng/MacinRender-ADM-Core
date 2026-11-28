@@ -157,11 +157,36 @@ impl PreparedRoom {
             quality.fft(),
         )?;
         let eq = LongFilters::with_policy(1, &profile.eq, quality.fft())?;
-        let late = profile
-            .late
-            .chunks_exact(profile.late_taps)
-            .map(|direction| LongFilters::with_policy(1, direction, quality.fft()))
-            .collect::<Result<Vec<_>>>()?;
+        let mut late = Vec::new();
+        let inputs = profile.field_inputs();
+        let directions = profile.late_directions.len();
+        let scatter_taps = profile.early_scatter.len() / (inputs * directions);
+        let late_gain = (profile.late_energy / directions as f64).sqrt() as f32;
+        let mut mixed = vec![
+            0.;
+            if scatter_taps == 0 {
+                0
+            } else {
+                profile.late_taps
+            }
+        ];
+        for (i, direction) in profile.late.chunks_exact(profile.late_taps).enumerate() {
+            let impulse = if scatter_taps == 0 {
+                direction
+            } else {
+                for (out, v) in mixed.iter_mut().zip(direction) {
+                    *out = v * late_gain;
+                }
+                for (out, v) in mixed
+                    .iter_mut()
+                    .zip(&profile.early_scatter[i * scatter_taps..(i + 1) * scatter_taps])
+                {
+                    *out += v;
+                }
+                &mixed
+            };
+            late.push(LongFilters::with_policy(1, impulse, quality.fft())?);
+        }
         let kernel_taps = hrir.data.output_taps + FRACTIONAL_TAPS + profile.band_taps - 2;
         let path_bucket_stride = (fft_length - kernel_taps + 1) / super::BLOCK * super::BLOCK;
         Ok(Self {
@@ -249,25 +274,63 @@ impl PreparedRoom {
         )
     }
     pub fn late_send_many(&self, sources: &[WeightedPosition], output: &mut [f32]) -> Result<()> {
-        if output.len() != self.send_taps {
+        if output.len() != self.send_taps * self.profile.field_inputs() {
             return Err(Error::InvalidArgument("Invalid late-send FIR buffer"));
         }
         output.fill(0.);
         for source in sources {
             let position = source.position;
-            let time = (position.distance / self.profile.speed + self.profile.late_predelay)
+            let anchors = &self.profile.field_anchors;
+            // Anchored banks store early scatter and late arrivals relative to direct sound.
+            let offset = if anchors.is_empty() {
+                self.profile.late_predelay
+            } else {
+                0.
+            };
+            let time = (position.distance / self.profile.speed + offset)
                 * f64::from(self.profile.sample_rate);
             let integer = libm::floor(time) as usize;
             let mut kernel = [0.; FRACTIONAL_TAPS];
             self.propagation_kernel(f64::from((time - integer as f64) as f32), true, &mut kernel);
-            let gain = (self.profile.late_energy / self.profile.late_directions.len() as f64).sqrt()
-                as f32;
+            let gain = if anchors.is_empty() {
+                (self.profile.late_energy / self.profile.late_directions.len() as f64).sqrt() as f32
+            } else {
+                1.
+            };
             let start = integer + self.profile.alignment_guard + self.profile.band_offset;
-            for (value, kernel) in output[start..start + FRACTIONAL_TAPS]
-                .iter_mut()
-                .zip(kernel)
+            if anchors.is_empty() {
+                for (value, k) in output[start..start + FRACTIONAL_TAPS]
+                    .iter_mut()
+                    .zip(kernel)
+                {
+                    *value += k * (gain * source.weight);
+                }
+                continue;
+            }
+            let mut weights = [0.; 64];
             {
-                *value += kernel * (gain * source.weight);
+                let mut total = 0.;
+                for (i, &point) in anchors.iter().enumerate() {
+                    let delta = crate::geometry::sub(position.point, point);
+                    let squared = crate::geometry::dot(delta, delta);
+                    if squared < 1e-16 {
+                        weights.fill(0.);
+                        weights[i] = 1.;
+                        total = 1.;
+                        break;
+                    }
+                    weights[i] = 1. / squared;
+                    total += weights[i];
+                }
+                for w in &mut weights[..anchors.len()] {
+                    *w /= total;
+                }
+            }
+            for (row, w) in output.chunks_exact_mut(self.send_taps).zip(weights) {
+                let amplitude = (gain * source.weight) * w as f32;
+                for (value, k) in row[start..start + FRACTIONAL_TAPS].iter_mut().zip(&kernel) {
+                    *value += k * amplitude;
+                }
             }
         }
         Ok(())
@@ -276,8 +339,13 @@ impl PreparedRoom {
 
 /// Geometry changes select rows by the complete multiset of materials hit. Scratch is
 /// owned by a worker and never grows on a miss. Head rotation cannot change this key.
+#[derive(Clone, Copy, PartialEq)]
+enum MaterialKey {
+    Materials([u8; 8]),
+    Footprint([u32; 8]),
+}
 struct MaterialWork {
-    keys: Vec<Option<[u8; 8]>>,
+    keys: Vec<Option<MaterialKey>>,
     spectra: Vec<Complex32>,
     next: usize,
 }
@@ -308,12 +376,26 @@ impl MaterialWork {
         if image.order == 0 {
             return &room.material[..bins];
         }
-        let key = surfaces.key(
-            room.profile.dimensions,
-            room.profile.listener,
-            position,
-            image,
-        );
+        let key = if surfaces.uses_footprints() {
+            MaterialKey::Footprint(
+                surfaces
+                    .footprint_gains(
+                        room.profile.dimensions,
+                        room.profile.listener,
+                        position,
+                        image,
+                        room.profile.speed,
+                    )
+                    .map(f32::to_bits),
+            )
+        } else {
+            MaterialKey::Materials(surfaces.key(
+                room.profile.dimensions,
+                room.profile.listener,
+                position,
+                image,
+            ))
+        };
         let slot = if let Some(slot) = self.keys.iter().position(|stored| *stored == Some(key)) {
             slot
         } else {
@@ -322,11 +404,11 @@ impl MaterialWork {
             self.keys[slot] = Some(key);
             let row = &mut self.spectra[slot * bins..(slot + 1) * bins];
             row.fill(Complex32::default());
-            for (gain, basis) in surfaces
-                .gains(&key)
-                .into_iter()
-                .zip(room.band_basis.chunks_exact(bins))
-            {
+            let gains = match key {
+                MaterialKey::Footprint(bits) => bits.map(f32::from_bits),
+                MaterialKey::Materials(ids) => surfaces.gains(&ids),
+            };
+            for (gain, basis) in gains.into_iter().zip(room.band_basis.chunks_exact(bins)) {
                 for (out, &v) in row.iter_mut().zip(basis) {
                     *out += v * gain;
                 }

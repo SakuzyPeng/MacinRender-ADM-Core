@@ -168,10 +168,14 @@ def main():
               "boundary_clearance", "reflection_order", "absorption", "early_fade_seconds", "late_predelay_seconds",
               "late_energy")
     zoned = definition["version"] == 2
+    kind = definition.get("kind", "hybrid-shoebox-v2" if zoned else "hybrid-shoebox-v1")
+    if kind not in (("hybrid-shoebox-v2", "hybrid-shoebox-spatial-v1") if zoned else ("hybrid-shoebox-v1",)):
+        raise ValueError("unsupported acoustic kind for this room definition")
+    spatial = kind == "hybrid-shoebox-spatial-v1"
     if zoned:
         if definition["late"]["generator"] != "ray-energy-v1" or "absorption" in definition:
             raise ValueError("v2 rooms use one surface_model and ray-energy-v1")
-        base["kind"] = "hybrid-shoebox-v2"
+        base["kind"] = kind
         base["surface_model"] = definition["surface_model"]
         del base["absorption"]
     for key in fields:
@@ -209,8 +213,15 @@ def main():
                                          float(late.get("decay_rate_per_second", 0.)), base["sample_rate"])
     elif late["generator"] == "ray-energy-v1":
         ray, ray_tool = ray_energy_module()
-        field, ray_summary, ray_report = ray.generate(late, base, arrays["bands"], arrays["late_directions"],
-                                                      Path(__file__).parent, args.jobs)
+        if spatial:
+            import spatial_ray_field
+            field, scatter, anchors, ray_summary, points = spatial_ray_field.generate(
+                base, late, arrays["bands"], arrays["late_directions"], Path(__file__).parent, args.jobs)
+            base["field_anchors_metres"] = anchors
+            ray_report = dict(positions=points)
+        else:
+            field, ray_summary, ray_report = ray.generate(late, base, arrays["bands"], arrays["late_directions"],
+                                                         Path(__file__).parent, args.jobs)
     else:
         raise ValueError("unsupported offline late-field generator")
     encoded = np.asarray(field, dtype="<f4", order="C")
@@ -234,6 +245,13 @@ def main():
             base["assets"]["eq"] = dict(file="eq.f64", dtype="<f8", shape=[len(eq)], bytes=len(eq_bytes),
                                         sha256=hashlib.sha256(eq_bytes).hexdigest())
         (output / "late.f32").write_bytes(payload)
+        if spatial:
+            if not np.isfinite(scatter).all():
+                raise ValueError("Nonfinite spatial early scatter")
+            early_data = scatter.tobytes(order="C")
+            (output / "early-scatter.f32").write_bytes(early_data)
+            base["assets"]["early_scatter"] = dict(file="early-scatter.f32", dtype="<f4", shape=list(scatter.shape),
+                                                    bytes=len(early_data), sha256=hashlib.sha256(early_data).hexdigest())
         base["assets"]["late"] = dict(file="late.f32", dtype="<f4", shape=list(field.shape), bytes=len(payload),
                                         sha256=hashlib.sha256(payload).hexdigest())
         base["generator"] = "mradm-generate-room-v1"
@@ -246,7 +264,10 @@ def main():
                 Path(__file__).with_name("room_surfaces.py").read_bytes()).hexdigest()
         if ray_summary is not None:
             base["generation"]["ray_energy_tool_sha256"] = ray_tool
-            base["generation"]["ray_energy"] = ray_summary
+            base["generation"]["spatial_ray_energy" if spatial else "ray_energy"] = ray_summary
+            if spatial:
+                base["generation"]["spatial_ray_tool_sha256"] = hashlib.sha256(
+                    Path(__file__).with_name("spatial_ray_field.py").read_bytes()).hexdigest()
         base["validation_scope"] = "New preset. Resource integrity only; requires independent acoustic validation."
         if args.include_hrir:
             hrir_name = base["default_hrir"]

@@ -108,6 +108,17 @@ fn verify_quality(quality: Quality, collection: bool, rate: u32, automatic: bool
                 .copied()
         })
         .collect();
+    if zoned && automatic {
+        profile
+            .surfaces
+            .as_mut()
+            .unwrap()
+            .prepare_footprints(profile.dimensions)
+            .unwrap();
+        profile.field_anchors = vec![[2., 3., 1.2], [4., 3., 1.2]];
+        profile.late.extend_from_within(..);
+        profile.early_scatter = vec![0.01; 2 * 32 * 5];
+    }
     let prepared = Arc::new(
         PreparedSet::new(Arc::new(
             PreparedRoom::with_quality(Arc::new(profile.clone()), base.room.hrir.clone(), quality)
@@ -118,6 +129,9 @@ fn verify_quality(quality: Quality, collection: bool, rate: u32, automatic: bool
     profile.identity.push_str("-changed");
     profile.surfaces = None;
     profile.calibration = None;
+    profile.field_anchors.clear();
+    profile.early_scatter.clear();
+    profile.late.truncate(32 * profile.late_taps);
     profile.absorption = [[0.9; 8]; 6];
     let other = Arc::new(
         PreparedSet::new(Arc::new(
