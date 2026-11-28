@@ -1,0 +1,801 @@
+{
+  "schema": "mradm.room-definition",
+  "version": 2,
+  "id": "treated-spatial-ray-6",
+  "name": "Treated room, six physical ray source positions",
+  "dimensions": [
+    7.0,
+    6.0,
+    3.2
+  ],
+  "listener": [
+    3.4,
+    3.0,
+    1.2
+  ],
+  "speed_of_sound": 344.02,
+  "reference_distance": 2.1,
+  "minimum_distance": 0.25,
+  "boundary_clearance": 0.15,
+  "reflection_order": 4,
+  "early_fade_seconds": [
+    0.018,
+    0.025
+  ],
+  "late_predelay_seconds": 0.018,
+  "late_energy": "ray-reference",
+  "surface_model": {
+    "materials": [
+      {
+        "id": "lining",
+        "absorption": [
+          0.15,
+          0.12,
+          0.1,
+          0.09,
+          0.08,
+          0.08,
+          0.1,
+          0.1
+        ],
+        "scattering": [
+          0.06,
+          0.06,
+          0.06,
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1
+        ],
+        "law": "lambert",
+        "mounting": "Painted rigid wall with a backed lining",
+        "source": "Engineering baseline for the untreated wall area.",
+        "model_scope": "All eight bands and scattering are equivalent design estimates."
+      },
+      {
+        "id": "wood",
+        "absorption": [
+          0.12,
+          0.09,
+          0.08,
+          0.07,
+          0.08,
+          0.09,
+          0.1,
+          0.1
+        ],
+        "scattering": [
+          0.04,
+          0.04,
+          0.04,
+          0.08,
+          0.08,
+          0.08,
+          0.08,
+          0.08
+        ],
+        "law": "lambert",
+        "mounting": "Timber floor on subfloor",
+        "source": "Engineering baseline for exposed timber.",
+        "model_scope": "All eight bands and scattering are equivalent design estimates."
+      },
+      {
+        "id": "broadband",
+        "absorption": [
+          0.46,
+          0.8,
+          0.93,
+          0.95,
+          0.94,
+          0.91,
+          0.89,
+          0.89
+        ],
+        "scattering": [
+          0.1,
+          0.1,
+          0.1,
+          0.16,
+          0.16,
+          0.16,
+          0.16,
+          0.16
+        ],
+        "law": "lambert",
+        "mounting": "Broadband porous panels on a backed wall/plenum or ceiling cloud",
+        "source": "https://auralex.com/performance-data/",
+        "model_scope": "Model curve constrained by thick wedge/panel behaviour; plenum and scattering estimated."
+      },
+      {
+        "id": "lf-trap",
+        "absorption": [
+          0.96,
+          0.92,
+          0.95,
+          0.98,
+          0.97,
+          0.96,
+          0.87,
+          0.87
+        ],
+        "scattering": [
+          0.08,
+          0.08,
+          0.08,
+          0.14,
+          0.14,
+          0.14,
+          0.14,
+          0.14
+        ],
+        "law": "lambert",
+        "mounting": "Deep porous absorber on a rigid backing; recessed absorbent pockets under open grilles are modelled by the same equivalent curve",
+        "source": "https://auralex.com/content/performance/deep6amount.pdf",
+        "model_scope": "Type A data constrain the mid and low octave values. Grilles, edge effects, scattering and the top octave are modelled."
+      },
+      {
+        "id": "floor-treatment",
+        "absorption": [
+          0.1,
+          0.18,
+          0.33,
+          0.61,
+          0.71,
+          0.76,
+          0.74,
+          0.74
+        ],
+        "scattering": [
+          0.05,
+          0.05,
+          0.05,
+          0.12,
+          0.12,
+          0.12,
+          0.12,
+          0.12
+        ],
+        "law": "lambert",
+        "mounting": "Pile on underlay around the recessed central floor treatment",
+        "source": "https://doi.org/10.1080/00405008408658478",
+        "model_scope": "Equivalent curve follows the reported carpet/underlay trend. Values and scattering are estimates."
+      },
+      {
+        "id": "rear-fan",
+        "absorption": [
+          0.22,
+          0.25,
+          0.21,
+          0.16,
+          0.13,
+          0.15,
+          0.15,
+          0.15
+        ],
+        "scattering": [
+          0.12,
+          0.12,
+          0.12,
+          0.75,
+          0.75,
+          0.75,
+          0.75,
+          0.75
+        ],
+        "law": "fan",
+        "mounting": "Wall-mounted one-dimensional diffuser with horizontal spread axis",
+        "source": "https://www.rpgacoustic.com/wp-content/uploads/2022/07/QRD-734-Data-Sheet.pdf",
+        "model_scope": "Directional model and absorption/scattering trends are constrained by the data sheet. The ideal fan and extrapolated bands are model assumptions; diffusion uniformity is not a scattering probability."
+      }
+    ],
+    "faces": [
+      {
+        "material": "lining",
+        "regions": [
+          {
+            "material": "rear-fan",
+            "polygon": [
+              [
+                1.12,
+                2.02
+              ],
+              [
+                4.88,
+                2.02
+              ],
+              [
+                4.88,
+                3.08
+              ],
+              [
+                1.12,
+                3.08
+              ]
+            ],
+            "angle_deg": 0
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                1.1,
+                0.3
+              ],
+              [
+                4.9,
+                0.3
+              ],
+              [
+                4.9,
+                1.96
+              ],
+              [
+                1.1,
+                1.96
+              ]
+            ],
+            "role": "bass-trap"
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                0.05,
+                0.15
+              ],
+              [
+                1.1,
+                0.15
+              ],
+              [
+                1.1,
+                3.05
+              ],
+              [
+                0.05,
+                3.05
+              ]
+            ],
+            "role": "bass-trap"
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                4.9,
+                0.15
+              ],
+              [
+                5.95,
+                0.15
+              ],
+              [
+                5.95,
+                3.05
+              ],
+              [
+                4.9,
+                3.05
+              ]
+            ],
+            "role": "bass-trap"
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                1.9,
+                0.08
+              ],
+              [
+                4.1,
+                0.08
+              ],
+              [
+                4.1,
+                0.25
+              ],
+              [
+                1.9,
+                0.25
+              ]
+            ],
+            "role": "bass-trap"
+          }
+        ]
+      },
+      {
+        "material": "lining",
+        "regions": [
+          {
+            "material": "broadband",
+            "polygon": [
+              [
+                0.65,
+                0.35
+              ],
+              [
+                5.35,
+                0.35
+              ],
+              [
+                5.35,
+                2.7
+              ],
+              [
+                0.65,
+                2.7
+              ]
+            ]
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                1.65,
+                0.45
+              ],
+              [
+                4.35,
+                0.45
+              ],
+              [
+                4.35,
+                1.97
+              ],
+              [
+                1.65,
+                1.97
+              ]
+            ],
+            "role": "bass-trap"
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                1.9,
+                0.08
+              ],
+              [
+                4.1,
+                0.08
+              ],
+              [
+                4.1,
+                0.25
+              ],
+              [
+                1.9,
+                0.25
+              ]
+            ],
+            "role": "bass-trap"
+          }
+        ]
+      },
+      {
+        "material": "lining",
+        "regions": [
+          {
+            "material": "broadband",
+            "polygon": [
+              [
+                1.75,
+                0.4
+              ],
+              [
+                5.2,
+                0.4
+              ],
+              [
+                5.2,
+                2.5
+              ],
+              [
+                1.75,
+                2.5
+              ]
+            ]
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                0.06,
+                0.18
+              ],
+              [
+                1.36,
+                0.18
+              ],
+              [
+                1.36,
+                2.88
+              ],
+              [
+                0.06,
+                2.88
+              ]
+            ],
+            "role": "bass-trap"
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                1.78,
+                0.3
+              ],
+              [
+                5.25,
+                0.3
+              ],
+              [
+                5.25,
+                1.88
+              ],
+              [
+                1.78,
+                1.88
+              ]
+            ],
+            "role": "side-reflection"
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                2.38,
+                0.16
+              ],
+              [
+                4.43,
+                0.16
+              ],
+              [
+                4.43,
+                0.36
+              ],
+              [
+                2.38,
+                0.36
+              ]
+            ],
+            "role": "bass-trap"
+          },
+          {
+            "material": "broadband",
+            "polygon": [
+              [
+                2.38,
+                2.61
+              ],
+              [
+                4.43,
+                2.61
+              ],
+              [
+                4.43,
+                2.83
+              ],
+              [
+                2.38,
+                2.83
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "material": "lining",
+        "regions": [
+          {
+            "material": "broadband",
+            "polygon": [
+              [
+                1.75,
+                0.4
+              ],
+              [
+                5.2,
+                0.4
+              ],
+              [
+                5.2,
+                2.5
+              ],
+              [
+                1.75,
+                2.5
+              ]
+            ]
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                0.06,
+                0.18
+              ],
+              [
+                1.36,
+                0.18
+              ],
+              [
+                1.36,
+                2.88
+              ],
+              [
+                0.06,
+                2.88
+              ]
+            ],
+            "role": "bass-trap"
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                1.78,
+                0.3
+              ],
+              [
+                5.25,
+                0.3
+              ],
+              [
+                5.25,
+                1.88
+              ],
+              [
+                1.78,
+                1.88
+              ]
+            ],
+            "role": "side-reflection"
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                2.38,
+                0.16
+              ],
+              [
+                4.43,
+                0.16
+              ],
+              [
+                4.43,
+                0.36
+              ],
+              [
+                2.38,
+                0.36
+              ]
+            ],
+            "role": "bass-trap"
+          },
+          {
+            "material": "broadband",
+            "polygon": [
+              [
+                2.38,
+                2.61
+              ],
+              [
+                4.43,
+                2.61
+              ],
+              [
+                4.43,
+                2.83
+              ],
+              [
+                2.38,
+                2.83
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "material": "wood",
+        "regions": [
+          {
+            "material": "floor-treatment",
+            "polygon": [
+              [
+                1.05,
+                1.5
+              ],
+              [
+                1.45,
+                1.08
+              ],
+              [
+                5.5,
+                1.08
+              ],
+              [
+                5.9,
+                1.5
+              ],
+              [
+                5.9,
+                4.5
+              ],
+              [
+                5.5,
+                4.92
+              ],
+              [
+                1.45,
+                4.92
+              ],
+              [
+                1.05,
+                4.5
+              ]
+            ]
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                1.6,
+                1.84
+              ],
+              [
+                2.2,
+                1.26
+              ],
+              [
+                4.6,
+                1.26
+              ],
+              [
+                5.2,
+                1.84
+              ],
+              [
+                5.2,
+                4.16
+              ],
+              [
+                4.6,
+                4.74
+              ],
+              [
+                2.2,
+                4.74
+              ],
+              [
+                1.6,
+                4.16
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "material": "lining",
+        "regions": [
+          {
+            "material": "broadband",
+            "polygon": [
+              [
+                1.28,
+                1.08
+              ],
+              [
+                5.52,
+                1.08
+              ],
+              [
+                5.52,
+                4.92
+              ],
+              [
+                1.28,
+                4.92
+              ]
+            ]
+          },
+          {
+            "material": "lf-trap",
+            "polygon": [
+              [
+                1.45,
+                1.2
+              ],
+              [
+                5.3,
+                1.2
+              ],
+              [
+                5.3,
+                4.8
+              ],
+              [
+                1.45,
+                4.8
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "band_centres_hz": [
+      125,
+      250,
+      500,
+      1000,
+      2000,
+      4000,
+      8000,
+      16000
+    ]
+  },
+  "common_eq": [],
+  "late": {
+    "generator": "ray-energy-v1",
+    "seed": 3,
+    "rays": 1000000,
+    "duration_seconds": 0.8,
+    "receiver_radius": 0.36,
+    "histogram_seconds": 0.008,
+    "min_hits_per_bin": 32,
+    "air_attenuation_db_per_m": [
+      0.0004397899770984944,
+      0.001309749765923859,
+      0.002728134134938444,
+      0.004664731873821476,
+      0.00988701558869792,
+      0.02966552842639262,
+      0.10529092572360695,
+      0.3645410206951557
+    ],
+    "source_positions": [
+      {
+        "label": "front",
+        "azimuth": 0,
+        "elevation": 0,
+        "distance": 2.1
+      },
+      {
+        "label": "left",
+        "azimuth": 90,
+        "elevation": 0,
+        "distance": 2.1
+      },
+      {
+        "label": "back",
+        "azimuth": 180,
+        "elevation": 0,
+        "distance": 2.1
+      },
+      {
+        "label": "right",
+        "azimuth": -90,
+        "elevation": 0,
+        "distance": 2.1
+      },
+      {
+        "label": "top",
+        "azimuth": 0,
+        "elevation": 65,
+        "distance": 1.7
+      },
+      {
+        "label": "bottom",
+        "azimuth": 0,
+        "elevation": -50,
+        "distance": 1.25
+      }
+    ]
+  },
+  "kind": "hybrid-shoebox-spatial-v1"
+}
