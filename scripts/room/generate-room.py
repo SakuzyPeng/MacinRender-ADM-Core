@@ -192,6 +192,9 @@ def main():
     if np.any(listener < margin) or np.any(listener > dimensions - margin):
         raise ValueError("listener must have clearance for the minimum source radius")
     late = definition["late"]
+    match_ray_level = base["late_energy"] == "ray-reference"
+    if match_ray_level and late["generator"] != "ray-energy-v1":
+        raise ValueError("late_energy=ray-reference requires ray-energy-v1")
     source = args.template_package.parent
     arrays = {name: read_asset(source, entry) for name, entry in base["assets"].items()}
     mix_error = None
@@ -215,6 +218,12 @@ def main():
         raise ValueError("late field is outside finite float32 range")
     payload = encoded.tobytes()
     eq = common_eq(definition.get("common_eq", []), base["sample_rate"]) if zoned else None
+    if match_ray_level:
+        calibration = ray.late_level_reference(ray_summary, base["reference_distance"], base["sample_rate"],
+                                              encoded, arrays["eq"] if eq is None else eq, 1.)
+        base["late_energy"] = calibration["matched_late_energy"]
+        if base["late_energy"] is None or not 0 < base["late_energy"] <= 16:
+            raise ValueError("Ray-matched late energy exceeds the native room range")
     with package_directory(args.output) as output:
         for name, entry in base["assets"].items():
             if name != "late" and (not zoned or name != "eq"):

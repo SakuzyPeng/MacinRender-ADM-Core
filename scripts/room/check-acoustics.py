@@ -185,8 +185,10 @@ def main():
     late_reference = None
     if ray:
         bands = asset(room, args.room.parent, 'bands')
-        world = asset(room, args.room.parent, 'late').sum(axis=0, dtype=np.float64)
-        equalized = signal.fftconvolve(world, asset(room, args.room.parent, 'eq'))
+        field = asset(room, args.room.parent, 'late')
+        eq = asset(room, args.room.parent, 'eq')
+        world = field.sum(axis=0, dtype=np.float64)
+        equalized = signal.fftconvolve(world, eq)
         late_reference = matched_decay(equalized, bands, room['band_filter_offset'])
     with tempfile.TemporaryDirectory(prefix='mradm-omni-') as tmp:
         for point in definition['positions']:
@@ -286,6 +288,9 @@ def main():
               'references': ['https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1116-3-201502-I!!PDF-E.pdf',
                              'https://tech.ebu.ch/docs/tech/tech3276.pdf']}
     if ray:
+        import ray_energy
+        report['late_level_reference'] = ray_energy.late_level_reference(
+            ray, room['reference_distance'], RATE, field, eq, room['late_energy'])
         report['late_comparison'] = dict(authored_octaves=late_reference,
             ray_envelope_seconds={k: ray['late_' + k + '_seconds'] for k in ('edt', 't20', 't30')},
             method='Sum the world FIRs for the omni receiver, apply the common EQ, then use the same eight template filters and Schroeder intervals on that reference and the aligned native late channel.')

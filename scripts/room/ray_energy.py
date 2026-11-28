@@ -180,6 +180,60 @@ def late_weight(relative, early):
     return 1. - fade(relative, early) ** 2
 
 
+def reference_transfer_energy(histogram, sources, distance):
+    """Mean squared transfer, relative to unit on-axis direct pressure at distance metres.
+
+    The volume receiver estimates sum(ray_energy * chord / volume) in 1/m².
+    emit() normalises cos⁴ over the forward hemisphere, giving on-axis density
+    5/(2πr²). The image source has on-axis pressure distance/r.
+    """
+    if sources < 1 or distance <= 0:
+        raise RayEnergyError("Expected a source count and positive reference distance")
+    return np.asarray(histogram, dtype=float) * ((2 * np.pi / 5) * distance ** 2 / sources)
+
+
+def late_level_reference(summary, distance, rate, field, eq, send_energy):
+    """Compare incoherent directional FIR power and rays on the same direct reference."""
+    target = reference_transfer_energy(summary["energy"]["histogram"], summary["sources"], distance)
+    count, taps = field.shape
+    n = 1 << (max(taps, len(eq), rate) - 1).bit_length()
+    hz = np.fft.rfftfreq(n, 1 / rate)
+    active = (hz >= 20) & (hz <= 20000)
+    f = hz[active]
+    power = np.zeros_like(f)
+    coherent = np.zeros_like(f, dtype=complex)
+    for row in field:
+        transfer = np.fft.rfft(np.asarray(row, dtype=np.float64), n)[active]
+        power += abs(transfer) ** 2
+        coherent += transfer
+    power /= count
+    omni_power = abs(coherent) ** 2 / count
+    # Use common EQ on the emitted pink reference and on both late models.
+    w = abs(np.fft.rfft(eq, n)[active]) ** 2 / f
+    edges = np.r_[20, 125 * 2. ** (np.arange(7) + 0.5), 20000]
+    band = np.searchsorted(edges[1:-1], f, side="right")
+    weight = np.bincount(band, w, minlength=BANDS)
+    if len(target) != BANDS or not np.all(np.isfinite(target) & (target >= 0)):
+        raise RayEnergyError("Invalid ray energy in late level measurement")
+    if not np.all(weight > 0):
+        return dict(matched_late_energy=None, reason="Silent direct reference in an analysis band")
+    def bands(values):
+        return np.bincount(band, w * values, minlength=BANDS) / weight
+    ray_mean = np.average(target, weights=weight)
+    fir_mean = np.average(power, weights=w)
+    def delta(value, reference):
+        return float(10 * np.log10(value / reference)) if value > 0 and reference > 0 else None
+    actual = bands(power) * send_energy
+    return dict(reference_distance_m=distance, source_count=summary["sources"],
+                receiver_radius_m=summary["resolved"]["receiver_radius"],
+                band_edges_hz=edges.tolist(), ray_power=target.tolist(),
+                directional_fir_power=actual.tolist(), coherent_omni_fir_power=(bands(omni_power) * send_energy).tolist(),
+                directional_minus_ray_db=[delta(x, y) for x, y in zip(actual, target)],
+                pink_ray_power=float(ray_mean), pink_directional_fir_power=float(send_energy * fir_mean),
+                pink_directional_minus_ray_db=delta(send_energy * fir_mean, ray_mean),
+                matched_late_energy=float(ray_mean / fir_mean) if fir_mean > 0 else None)
+
+
 def _basis(axis):
     helper = np.array([0., 0., 1.]) if abs(axis[2]) < 0.9 else np.array([1., 0., 0.])
     first = np.cross(axis, helper)

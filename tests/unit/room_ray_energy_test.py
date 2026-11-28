@@ -67,6 +67,35 @@ def eyring(alpha):
 
 
 class Physics(unittest.TestCase):
+    def test_ray_level_matches_one_image_source_and_is_independent_of_source_count(self):
+        # Only the X- wall reflects. Both source and image are on-axis, all
+        # other reflected paths are absorbed. Compare with the native 1/r law.
+        distance, reference = 1., 2.1
+        absorption = [[0.25] * 8] + [[1.] * 8] * 5
+        spec = definition(source_positions=[dict(azimuth=0, elevation=0, distance=distance)],
+                          rays=100000, duration_seconds=.15,
+                          materials=dict(absorption=absorption, scattering=[[0.] * 8] * 6))
+        config = ray.validate(spec, ROOM)
+        point = ray.source_positions(config, ROOM, TOOLS)[0]
+        length = 2 * ROOM["listener"][0] + distance
+        expected = (reference / length) ** 2 * 0.75
+        for seed in (3, 11):
+            _, _, energy = ray.trace_source(config, ROOM, point, np.random.default_rng(seed))
+            raw = energy.sum(axis=0)
+            physical = ray.reference_transfer_energy(raw, 1, reference)
+            np.testing.assert_allclose(physical, expected, rtol=.025)
+            np.testing.assert_allclose(ray.reference_transfer_energy(2 * raw, 2, reference), physical)
+
+    def test_directional_and_coherent_level_references_keep_opposing_firs_distinct(self):
+        distance = 2.
+        histogram = np.full(8, 5 / (2 * np.pi * distance ** 2))
+        summary = dict(sources=1, resolved=dict(receiver_radius=.3), energy=dict(histogram=histogram))
+        row = ray.late_level_reference(summary, distance, 48000, np.array([[2.], [-2.]]), [1.], .25)
+        np.testing.assert_allclose(row["directional_fir_power"], 1)
+        np.testing.assert_allclose(row["coherent_omni_fir_power"], 0)
+        self.assertAlmostEqual(row["pink_directional_minus_ray_db"], 0)
+        self.assertAlmostEqual(row["matched_late_energy"], .25)
+
     def test_lossless_room_keeps_its_energy(self):
         result = histogram(definition(duration_seconds=0.2, rays=50000, histogram_seconds=0.005,
                                       materials=dict(absorption=[[0.] * 8] * 6, scattering=[[1.] * 8] * 6)))
@@ -411,7 +440,7 @@ class Generator(unittest.TestCase):
         definition_file = self.root / f"{name}.json"
         room = {**self.template_room, **room_changes}
         content = dict(schema="mradm.room-definition", version=1, id="candidate", name="Candidate", late=late,
-                       late_energy=0.2, **{key: room[key] for key in (
+                       late_energy=room_changes.get("late_energy", 0.2), **{key: room[key] for key in (
                            "dimensions", "listener", "speed_of_sound", "reference_distance", "minimum_distance",
                            "boundary_clearance", "reflection_order", "absorption", "early_fade_seconds",
                            "late_predelay_seconds")})
@@ -479,6 +508,17 @@ class Generator(unittest.TestCase):
         duplicate, output = self.run_generator("duplicate", self.small(), surface_model=model)
         self.assertNotEqual(duplicate.returncode, 0)
         self.assertFalse(output.exists())
+
+    def test_ray_level_choice_writes_a_native_scalar_with_the_requested_reference(self):
+        run, output = self.run_generator("matched", self.small(), late_energy="ray-reference")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        manifest = json.loads((output / "room.json").read_bytes())
+        def asset(name):
+            a = manifest["assets"][name]
+            return np.fromfile(output / a["file"], dtype=a["dtype"]).reshape(a["shape"])
+        row = ray.late_level_reference(manifest["generation"]["ray_energy"], manifest["reference_distance"],
+                                       manifest["sample_rate"], asset("late"), asset("eq"), manifest["late_energy"])
+        self.assertAlmostEqual(row["pink_directional_minus_ray_db"], 0, places=10)
 
     def test_missing_optional_hrir_leaves_the_destination_available_for_retry(self):
         (self.template / self.template_room["default_hrir"]).unlink()
