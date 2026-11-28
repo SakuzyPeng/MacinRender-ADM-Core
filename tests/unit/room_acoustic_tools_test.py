@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +25,18 @@ acoustics = module('room_acoustics', 'check-acoustics.py')
 binaural_balance = module('binaural_balance', 'check-binaural-balance.py')
 direction_mix = module('direction_mix', 'direction_mix.py')
 fullband = module('room_fullband', 'generate-96k.py')
+
+
+def read_audition_late(folder, entry):
+    path = folder / entry["file"]
+    size = path.stat().st_size
+    if size != entry["bytes"]:
+        pointer = [b"version https://git-lfs.github.com/spec/v1", f"oid sha256:{entry['sha256']}".encode(),
+                   f"size {entry['bytes']}".encode()]
+        if size < 1024 and path.read_bytes().splitlines() == pointer:
+            raise unittest.SkipTest(f"Git LFS audition late FIR not materialized: {path}")
+        raise AssertionError(f"{path}: expected {entry['bytes']} bytes, got {size}")
+    return np.fromfile(path, dtype=entry["dtype"]).reshape(entry["shape"])
 
 
 class AcousticTools(unittest.TestCase):
@@ -152,12 +164,50 @@ class AcousticTools(unittest.TestCase):
         package = ROOT / "resources/rooms/candidates/treated-spatial-audition"
         mix = (package / "direction_mix.py").read_bytes()
         self.assertEqual(mix, (ROOT / "scripts/room/direction_mix.py").read_bytes())
+        controls = json.loads((package / "controls-final.json").read_bytes())["direction_balance"]
         for rate in ("48000", "96000"):
-            provenance = json.loads((package / rate / "room.json").read_bytes())["generation"]
+            room = json.loads((package / rate / "room.json").read_bytes())
+            provenance = room["generation"]
             for key, name in [("settings", "controls-final.json"), ("tool", "rebuild_voiced.py")]:
                 digest = hashlib.sha256((package / name).read_bytes()).hexdigest()
                 self.assertEqual(provenance["late_postprocess"][key], digest)
-            self.assertEqual(provenance["late_direction_balance"]["tool_sha256"], hashlib.sha256(mix).hexdigest())
+            balance = provenance["late_direction_balance"]
+            self.assertEqual(balance["tool_sha256"], hashlib.sha256(mix).hexdigest())
+            self.assertEqual(balance["input_late_sha256"], controls["input_late_sha256"][rate])
+            if rate == "96000":
+                source = (package / rate / balance["source_manifest"]).read_bytes()
+                self.assertEqual(hashlib.sha256(source).hexdigest(), balance["source_manifest_sha256"])
+                manifest = json.loads(source)
+                self.assertEqual(manifest["sample_rate"], room["sample_rate"])
+                self.assertEqual(manifest["late_energy"], room["late_energy"])
+                self.assertEqual(manifest["assets"]["late"]["sha256"], balance["input_late_sha256"])
+                self.assertEqual(manifest["assets"]["late"]["shape"], controls["input_shape"][rate])
+                self.assertEqual(manifest["assets"]["late_directions"], room["assets"]["late_directions"])
+                self.assertEqual(manifest["generation"]["late_postprocess"], balance["unbalanced_postprocess"])
+
+    def test_prepared_neutral_uses_the_published_level_only_for_the_matching_fir(self):
+        package = ROOT / "resources/rooms/candidates/treated-spatial-audition"
+        spec = importlib.util.spec_from_file_location("rebuild_voiced", package / "rebuild_voiced.py")
+        rebuild = importlib.util.module_from_spec(spec)
+        # Isolate the input calibration from the PyTorch STFT.
+        with patch.dict(sys.modules, {"torch": Mock(), "direction_mix": direction_mix}):
+            spec.loader.exec_module(rebuild)
+        field = np.array([[1., -1.]], dtype="<f4")
+        room = dict(sample_rate=96000, late_energy=.8)
+        recipe = dict(late_sha256={"96000": hashlib.sha256(field).hexdigest()}, late_energy={"96000": .675})
+        settings = dict(neutral_reference=recipe)
+        with patch.object(rebuild, "read_late", return_value=(room, field)), patch.object(rebuild, "voiced_field") as mix:
+            rebuild.build("ray", "neutral", settings)
+            prepared, coefficients = mix.call_args.args[1]
+            self.assertEqual(prepared["late_energy"], .675)
+            self.assertIs(coefficients, field)
+            self.assertEqual(room["late_energy"], .8)
+            with self.assertRaisesRegex(ValueError, "neutral late energy"):
+                rebuild.calibrated_neutral(room, field, recipe, measured_energy=.8)
+            field[0, 0] = 0.
+            with self.assertRaisesRegex(ValueError, "FIR digest mismatch"):
+                rebuild.build("ray", "neutral", settings)
+            mix.assert_called_once()
 
     def test_audition_rate_pair_matches_audible_late_transfer_power(self):
         package = ROOT / "resources/rooms/candidates/treated-spatial-audition"
@@ -167,10 +217,7 @@ class AcousticTools(unittest.TestCase):
             folder = package / str(rate)
             room = json.loads((folder / "room.json").read_bytes())
             entry = room["assets"]["late"]
-            path = folder / entry["file"]
-            if path.stat().st_size != entry["bytes"]:
-                self.skipTest("Git LFS audition late FIR not materialized")
-            late = np.fromfile(path, dtype=entry["dtype"]).reshape(entry["shape"]).astype(np.float64)
+            late = read_audition_late(folder, entry).astype(np.float64)
             scaled = late * np.sqrt(room["late_energy"] / late.shape[1])
             n = 1 << (max(late.shape[-1], rate) - 1).bit_length()
             hz = np.fft.rfftfreq(n, 1 / rate)
@@ -182,6 +229,21 @@ class AcousticTools(unittest.TestCase):
             pink_omni[rate] = float(np.average(power_omni, weights=weights))
         self.assertLess(abs(10 * np.log10(pink_dir[96000] / pink_dir[48000])), 0.05)
         self.assertLess(abs(10 * np.log10(pink_omni[96000] / pink_omni[48000])), 0.05)
+
+    def test_only_the_expected_lfs_pointer_skips_audition_measurement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / "late.f32"
+            digest = hashlib.sha256(bytes(4096)).hexdigest()
+            entry = dict(file=path.name, bytes=4096, dtype="<f4", shape=[1024], sha256=digest)
+            pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{digest}\nsize 4096\n".encode()
+            path.write_bytes(pointer)
+            with self.assertRaises(unittest.SkipTest):
+                read_audition_late(folder, entry)
+            for corrupt in (bytes(16), pointer.replace(digest.encode(), b"0" * 64), pointer.replace(b"4096", b"2048")):
+                path.write_bytes(corrupt)
+                with self.assertRaisesRegex(AssertionError, "expected 4096 bytes"):
+                    read_audition_late(folder, entry)
 
     def test_balance_uses_the_calibration_tail_of_the_input_layout(self):
         def channels(*labels):

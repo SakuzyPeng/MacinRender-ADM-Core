@@ -21,4 +21,8 @@ python3 -B "$candidate/rebuild_voiced.py" --jobs 4 \
   --template-package resources/rooms/reference-7x6x3.2-fullband-96k-v1/room.json --output late-96000.f32
 ```
 
-中间包暂存在输出文件所在目录，程序退出时自动清理。重建脚本为六位置射线场显式选择 `--spatial-field-version 1`，对应此试听包发布时的分箱定标和尾窗处理。脚本先核对中性 FIR 的 SHA-256，再核对成品 FIR 的 SHA-256 和清单中的 `late_energy`，校验通过后写入新文件。已有同采样率的空间射线包与校准后的中性包时，可用 `--ray-room /path/ray/room.json --neutral-room /path/neutral/room.json` 提供这两份输入。
+中间包暂存在输出文件所在目录，程序退出时自动清理。重建脚本为六位置射线场显式选择 `--spatial-field-version 1`，对应此试听包发布时的分箱定标和尾窗处理。模板入口会核对中性 FIR 的 SHA-256、射线计算得到的中性电平、成品 FIR 的 SHA-256 和清单中的 `late_energy`。
+
+已有同采样率的空间射线包与校准后的中性包时，可用 `--ray-room /path/ray/room.json --neutral-room /path/neutral/room.json` 提供这两份输入。两种入口都根据中性 FIR 的 SHA-256 核对系数，并使用 `neutral_reference.late_energy` 中对应采样率的电平。
+
+复核方向混合时，在任一重建命令中加入 `--before-direction-mix`，并将输出文件名设为 `unbalanced-late.f32`，即可导出矩阵使用的 FIR。96 kHz 的输入清单记录了这个文件、方向基和制作来源。[96 kHz 方向混合输入清单](96000/direction-mix-input.json)

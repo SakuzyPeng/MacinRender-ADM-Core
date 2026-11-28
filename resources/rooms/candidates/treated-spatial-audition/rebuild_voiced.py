@@ -10,7 +10,7 @@ import tempfile
 
 import numpy as np
 import torch
-from direction_mix import mix_directions
+from direction_mix import checked_mix_input, mix_directions
 
 PACKAGE = Path(__file__).resolve().parent
 
@@ -22,6 +22,16 @@ def read_late(path):
     if hashlib.sha256(data).hexdigest() != asset["sha256"]:
         raise ValueError("Late FIR digest mismatch")
     return room, np.frombuffer(data, asset["dtype"]).reshape(asset["shape"])
+
+
+def calibrated_neutral(room, field, recipe, measured_energy=None):
+    rate = str(room["sample_rate"])
+    if hashlib.sha256(field).hexdigest() != recipe["late_sha256"][rate]:
+        raise ValueError("Neutral late FIR digest mismatch")
+    energy = recipe["late_energy"][rate] if "late_energy" in recipe else measured_energy
+    if measured_energy is not None and not math.isclose(measured_energy, energy, rel_tol=1e-12):
+        raise ValueError("Rebuilt neutral late energy differs from the audition calibration")
+    return {**room, "late_energy": energy}, field
 
 
 def basis(points, knots):
@@ -58,7 +68,7 @@ class LateSpectrum:
                            hop_length=self.hop, window=self.window, length=self.frames).numpy()
 
 
-def voiced_field(ray, neutral, settings):
+def voiced_field(ray, neutral, settings, *, before_direction_mix=False):
     room, raw = ray
     reference_room, reference = neutral
     rate = room["sample_rate"]
@@ -81,15 +91,22 @@ def voiced_field(ray, neutral, settings):
         anchor[:, origin:origin + spectrum.frames] += spectrum.apply(controls, phase)
     energy = float(np.mean(np.sum(result * result, axis=(1, 2))))
     unbalanced = (result / np.sqrt(energy / raw.shape[1])).astype("<f4")
-    return mix_directions(unbalanced, settings["direction_balance"], rate, directions), energy
+    balance = settings["direction_balance"]
+    if before_direction_mix:
+        return checked_mix_input(unbalanced, balance, rate, directions), energy
+    return mix_directions(unbalanced, balance, rate, directions), energy
 
 
-def build(ray_room, neutral_room, settings):
+def build(ray_room, neutral_room, settings, *, before_direction_mix=False):
     torch.set_num_threads(2)
-    return voiced_field(read_late(ray_room), read_late(neutral_room), settings)
+    neutral = read_late(neutral_room)
+    recipe = settings.get("neutral_reference", {})
+    if "late_energy" in recipe:
+        neutral = calibrated_neutral(*neutral, recipe)
+    return voiced_field(read_late(ray_room), neutral, settings, before_direction_mix=before_direction_mix)
 
 
-def rebuild_from_template(template, settings, work, jobs):
+def rebuild_from_template(template, settings, work, jobs, *, before_direction_mix=False):
     template_data = template.read_bytes()
     rate = json.loads(template_data)["sample_rate"]
     if rate not in (48000, 96000):
@@ -121,13 +138,14 @@ def rebuild_from_template(template, settings, work, jobs):
     reference[:, -fade:] *= np.linspace(1, 0, fade)
     energy = float(np.mean(np.sum(reference ** 2, axis=1)))
     reference = (reference / np.sqrt(energy)).astype("<f4")
-    if hashlib.sha256(reference).hexdigest() != recipe["late_sha256"][str(rate)]:
-        raise ValueError("Rebuilt neutral late FIR digest mismatch")
-    reference_room["late_energy"] *= recipe["ray_late_energy_scale"] * energy
+    measured_energy = reference_room["late_energy"] * (recipe["ray_late_energy_scale"] * energy)
+    neutral = calibrated_neutral(reference_room, reference, recipe, measured_energy)
 
     ray = generate(spatial_definition, work / "spatial", "--spatial-field-version", "1")
-    field, energy = voiced_field(ray, (reference_room, reference), settings)
-    if (hashlib.sha256(field).hexdigest() != published["assets"]["late"]["sha256"]
+    field, energy = voiced_field(ray, neutral, settings, before_direction_mix=before_direction_mix)
+    expected = (published["generation"]["late_direction_balance"]["input_late_sha256"] if before_direction_mix
+                else published["assets"]["late"]["sha256"])
+    if (hashlib.sha256(field).hexdigest() != expected
             or not math.isclose(energy, published["late_energy"], rel_tol=1e-12)):
         raise ValueError("Rebuilt late FIR or late energy differs from the audition package")
     return field, energy
@@ -141,6 +159,7 @@ def main():
     parser.add_argument("--neutral-room", type=Path, help="calibrated neutral room.json for --ray-room")
     parser.add_argument("--settings", type=Path, default=PACKAGE / "controls-final.json")
     parser.add_argument("--jobs", type=int, default=1, help="worker count for ray generation")
+    parser.add_argument("--before-direction-mix", action="store_true", help="write the verified input to direction_mix.py")
     parser.add_argument("--output", type=Path, required=True, help="new late.f32")
     args = parser.parse_args()
     if bool(args.ray_room) != bool(args.neutral_room):
@@ -150,9 +169,10 @@ def main():
     settings = json.loads(args.settings.read_bytes())
     if args.template_package:
         with tempfile.TemporaryDirectory(prefix="room-authoring-", dir=args.output.parent) as tmp:
-            field, energy = rebuild_from_template(args.template_package, settings, Path(tmp), args.jobs)
+            field, energy = rebuild_from_template(args.template_package, settings, Path(tmp), args.jobs,
+                                                  before_direction_mix=args.before_direction_mix)
     else:
-        field, energy = build(args.ray_room, args.neutral_room, settings)
+        field, energy = build(args.ray_room, args.neutral_room, settings, before_direction_mix=args.before_direction_mix)
     with args.output.open("xb") as destination:
         field.tofile(destination)
     print(json.dumps(dict(late_energy=energy, sha256=hashlib.sha256(field).hexdigest())))

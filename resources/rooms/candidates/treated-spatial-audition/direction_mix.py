@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 
-def mix_directions(field, settings, rate, direction_sha256):
+def checked_mix_input(field, settings, rate, direction_sha256):
     source = np.ascontiguousarray(field, dtype="<f4")
     if source.ndim != 3 or not np.isfinite(source).all():
         raise ValueError("Expected finite spatial late FIRs in source, direction, sample order")
@@ -17,6 +17,11 @@ def mix_directions(field, settings, rate, direction_sha256):
     if (list(source.shape) != settings["input_shape"][str(rate)]
             or hashlib.sha256(source).hexdigest() != settings["input_late_sha256"][str(rate)]):
         raise ValueError("The correction belongs to a different late FIR")
+    return source
+
+
+def mix_directions(field, settings, rate, direction_sha256):
+    source = checked_mix_input(field, settings, rate, direction_sha256)
     matrix = np.asarray(settings["matrix"], dtype=np.float64)
     count = source.shape[1]
     if (matrix.shape != (count, count) or not np.isfinite(matrix).all()

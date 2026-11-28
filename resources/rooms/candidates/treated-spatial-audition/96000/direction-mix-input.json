@@ -1,0 +1,35 @@
+{
+  "sample_rate": 96000,
+  "late_energy": 0.20253294405636404,
+  "assets": {
+    "late": {
+      "file": "unbalanced-late.f32",
+      "dtype": "<f4",
+      "shape": [
+        6,
+        32,
+        78528
+      ],
+      "bytes": 60309504,
+      "sha256": "6d6a04e84dfa6f1f233b9cc29141a9058c03a18076a766de1b5a21991e9878a3"
+    },
+    "late_directions": {
+      "file": "late-directions.f64",
+      "dtype": "<f8",
+      "shape": [
+        32,
+        3
+      ],
+      "sha256": "404c306cea642631a44512ec51fbae50dc64e9e95da97b42837739474930e8c7",
+      "bytes": 768
+    }
+  },
+  "generation": {
+    "late_postprocess": {
+      "source": "a6fd6e492d4dcece79077cc23e04d94b0f80c77cfcf98313b9081ff35b51ec84",
+      "neutral": "4a2092efaa5a39ef2937e47149f8867d056543073820330658050f3a8c6bf961",
+      "settings": "ccb8c4ba4bde50c20893963734f34538de4a57c96523e3903257061b984aa99c",
+      "tool": "050622b84342effb5a52776408772d5ecdb6bbe2cad6bb662305028215284999"
+    }
+  }
+}

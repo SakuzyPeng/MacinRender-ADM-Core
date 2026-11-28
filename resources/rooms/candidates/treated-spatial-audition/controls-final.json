@@ -1603,6 +1603,10 @@
   },
   "neutral_reference": {
     "ray_late_energy_scale": 15.758383050271593,
+    "late_energy": {
+      "48000": 0.4694872793865103,
+      "96000": 0.6754955764738784
+    },
     "rays": 100000,
     "histogram_seconds": 0.004,
     "control_db": [
