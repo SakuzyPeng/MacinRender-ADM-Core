@@ -504,6 +504,62 @@ fn lfe_sources_keep_their_role_and_reject_a_switch() {
 }
 
 #[test]
+fn fixed_speaker_assignment_compares_the_effective_lfe_on_every_block() {
+    let layout = mradm_scene::input::find_input_layout("22.2").unwrap();
+    for (first, second, assigned) in [
+        (None, None, true),
+        (Some("LFE1"), None, true),
+        (None, Some("LFE"), true),
+        (None, Some("LFE2"), false),
+    ] {
+        let tracks = layout
+            .channels
+            .iter()
+            .map(|channel| {
+                let mut block = direct_block(0, FRAMES);
+                block.has_position = 1;
+                block.azimuth = channel.azimuth;
+                block.elevation = channel.elevation;
+                let direct = if channel.speaker_label == "LFE1" {
+                    block.low_pass_present = 1;
+                    block.low_pass = 120.;
+                    let mut next = block;
+                    block.end = FRAMES / 2;
+                    next.start = block.end;
+                    vec![
+                        (first.into_iter().collect(), block),
+                        (second.into_iter().collect(), next),
+                    ]
+                } else {
+                    vec![(vec![channel.speaker_label], block)]
+                };
+                TrackSpec {
+                    direct,
+                    ..TrackSpec::default()
+                }
+            })
+            .collect();
+        let object = ObjectSpec {
+            id: "AO_1001",
+            gain: 1.,
+            end: FRAMES,
+            tracks,
+        };
+        let scene = common::scene_channels(vec![object], FRAMES, layout.channels.len() as u16);
+        let (prepared, _) = ok(&request(&scene));
+        for (index, source) in prepared.descriptions.iter().enumerate() {
+            assert_eq!(
+                source
+                    .speaker
+                    .map(|speaker| usize::from(speaker.feed.channel)),
+                assigned.then_some(index),
+                "{first:?} then {second:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn requests_and_tracks_keep_the_cpp_checks() {
     let scene = scene_of(vec![track(vec![cartesian(0, FRAMES, [0., 1., 0.])])]);
     let format = Some((

@@ -400,15 +400,14 @@ pub fn prepare(r: &Request, log: &mut Log, polar: PolarConversion) -> Result<Pre
             for (i, &b) in direct_blocks.iter().enumerate() {
                 let block = &direct[b];
                 let lfe = is_lfe(b);
-                let label = labels(scene, block.labels)
+                let mut label = labels(scene, block.labels)
                     .first()
                     .map_or_else(Vec::new, |s| routing::direct_label(s));
+                if lfe && label.is_empty() {
+                    label.extend_from_slice(b"LFE1");
+                }
                 if i == 0 {
-                    candidate.label = if lfe && label.is_empty() {
-                        b"LFE1".to_vec()
-                    } else {
-                        label
-                    };
+                    candidate.label = label;
                 } else if label != candidate.label {
                     // A track reassigned during the programme is not a fixed speaker feed.
                     candidate.reassigned = true;

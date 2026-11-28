@@ -10,6 +10,7 @@ import importlib.util
 import json
 import math
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -321,6 +322,27 @@ class ZonedSurfaces(unittest.TestCase):
         self.compile = SurfaceMap
         self.base = json.loads((ROOT / "tests/fixtures/room/variant-manifests/zoned-room.json").read_text())
         self.model = self.base["surface_model"]
+
+    def test_wall_variant_stages_the_calibration_fir_with_the_room_assets(self):
+        stage = runpy.run_path(str(TOOLS / "check-surface-treatments.py"))["stage_wall_variant"]
+        fixtures = ROOT / "tests/fixtures/room"
+        calibration = json.loads((fixtures / "variant-manifests/speaker-room.json").read_bytes())["speaker_calibration"]
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / "source"
+            shutil.copytree(fixtures / "synthetic", root)
+            fir = calibration["lfe_fir"]
+            payload = (root / fir["file"]).read_bytes()
+            fir["file"] = "speaker-lfe.f64"
+            (root / fir["file"]).write_bytes(payload)
+            room = dict(self.base, version=2, speaker_calibration=calibration)
+            target = Path(work) / "variant"
+            target.mkdir()
+            manifest = stage(root, room, target)
+            self.assertEqual(json.loads(manifest.read_bytes()), room)
+            self.assertEqual((target / fir["file"]).read_bytes(), payload)
+            (root / fir["file"]).write_bytes(bytes(len(payload)))
+            with self.assertRaisesRegex(ValueError, "integrity failure.*speaker-lfe"):
+                stage(root, room, target)
 
     def test_shared_concave_boundaries_and_rejection(self):
         mapping = self.compile(self.model, self.base["dimensions"])

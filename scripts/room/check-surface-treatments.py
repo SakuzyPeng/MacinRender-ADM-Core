@@ -6,7 +6,6 @@ from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
@@ -73,6 +72,28 @@ def measure_wall(probe, room, scratch, index):
     return next(r for r in meta["early_reflections"] if r["walls"] == [0, 0, 1, 0, 0, 0])
 
 
+def checked_file(root, entry):
+    name = entry["file"]
+    if not name or name in (".", "..") or any(c in name for c in "/\\:\0"):
+        raise ValueError("invalid room asset name")
+    data = (root / name).read_bytes()
+    if len(data) != entry["bytes"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        raise ValueError(f"room asset integrity failure: {name}")
+    return data
+
+
+def stage_wall_variant(root, room, scratch):
+    entries = list(room["assets"].values())
+    if "speaker_calibration" in room:
+        entries.append(room["speaker_calibration"]["lfe_fir"])
+    for entry in entries:
+        data = checked_file(root, entry)
+        (scratch / entry["file"]).write_bytes(data)
+    manifest = scratch / "room.json"
+    manifest.write_text(json.dumps(room), encoding="utf-8")
+    return manifest
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--room", type=Path, required=True)
@@ -97,25 +118,13 @@ def main():
                  if p.get("role") == "side-reflection")
     shift = min(pt[0] for pt in moved["polygon"])
     moved["polygon"] = [[u-shift, v] for u,v in moved["polygon"]]
-    def checked_file(entry):
-        name = entry["file"]
-        if not name or name in (".", "..") or any(c in name for c in "/\\:\0"):
-            raise ValueError("invalid room asset name")
-        data = (root/name).read_bytes()
-        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
-            raise ValueError(f"room asset integrity failure: {name}")
-        return data
     dr = base["assets"]["late_directions"]
-    directions = np.frombuffer(checked_file(dr), dtype="<f8").reshape(dr["shape"])
+    directions = np.frombuffer(checked_file(root, dr), dtype="<f8").reshape(dr["shape"])
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         # Isolate the early path by holding all FIR bytes fixed. The all-ray
         # comparisons below independently retrace the affected frequency band.
-        for entry in base["assets"].values():
-            checked_file(entry)
-            shutil.copyfile(root/entry["file"], tmp/entry["file"])
-        m = tmp/"room.json"
-        m.write_text(json.dumps(variants["panel_moved"]), encoding="utf-8")
+        m = stage_wall_variant(root, variants["panel_moved"], tmp)
         initial = measure_wall(args.probe.resolve(), args.room.resolve(), tmp, 0)
         changed = measure_wall(args.probe.resolve(), m, tmp, 1)
     early_ok = (initial["surface_hits"][0]["material"] != changed["surface_hits"][0]["material"]
