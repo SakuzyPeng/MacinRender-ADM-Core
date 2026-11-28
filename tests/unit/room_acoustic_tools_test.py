@@ -159,6 +159,30 @@ class AcousticTools(unittest.TestCase):
                 self.assertEqual(provenance["late_postprocess"][key], digest)
             self.assertEqual(provenance["late_direction_balance"]["tool_sha256"], hashlib.sha256(mix).hexdigest())
 
+    def test_audition_rate_pair_matches_audible_late_transfer_power(self):
+        package = ROOT / "resources/rooms/candidates/treated-spatial-audition"
+        pink_dir = {}
+        pink_omni = {}
+        for rate in (48000, 96000):
+            folder = package / str(rate)
+            room = json.loads((folder / "room.json").read_bytes())
+            entry = room["assets"]["late"]
+            path = folder / entry["file"]
+            if path.stat().st_size != entry["bytes"]:
+                self.skipTest("Git LFS audition late FIR not materialized")
+            late = np.fromfile(path, dtype=entry["dtype"]).reshape(entry["shape"]).astype(np.float64)
+            scaled = late * np.sqrt(room["late_energy"] / late.shape[1])
+            n = 1 << (max(late.shape[-1], rate) - 1).bit_length()
+            hz = np.fft.rfftfreq(n, 1 / rate)
+            active = (hz >= 20) & (hz <= 20000)
+            weights = 1. / hz[active]
+            power_dir = np.mean(np.abs(np.fft.rfft(scaled, n=n, axis=-1)[:, :, active]) ** 2, axis=(0, 1))
+            power_omni = np.mean(np.abs(np.fft.rfft(scaled.sum(axis=1), n=n, axis=-1)[:, active]) ** 2, axis=0)
+            pink_dir[rate] = float(np.average(power_dir, weights=weights))
+            pink_omni[rate] = float(np.average(power_omni, weights=weights))
+        self.assertLess(abs(10 * np.log10(pink_dir[96000] / pink_dir[48000])), 0.05)
+        self.assertLess(abs(10 * np.log10(pink_omni[96000] / pink_omni[48000])), 0.05)
+
     def test_balance_uses_the_calibration_tail_of_the_input_layout(self):
         def channels(*labels):
             return [dict(speaker_label=label, is_lfe=label.startswith("LFE")) for label in labels]

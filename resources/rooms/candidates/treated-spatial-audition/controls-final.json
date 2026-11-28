@@ -496,7 +496,7 @@
     "direction_sha256": "404c306cea642631a44512ec51fbae50dc64e9e95da97b42837739474930e8c7",
     "input_late_sha256": {
       "48000": "a01e7a75d7b06cbd78fcf95d84c49b8abbb8a11ede95e5bc59c3b5311e2d7953",
-      "96000": "5df075c2241a8d9c8febae3170f2a1d028272df7c26d79bf9b30a51ac8eaad7e"
+      "96000": "6d6a04e84dfa6f1f233b9cc29141a9058c03a18076a766de1b5a21991e9878a3"
     },
     "input_shape": {
       "48000": [
@@ -1602,7 +1602,7 @@
     ]
   },
   "neutral_reference": {
-    "ray_late_energy": 0.46449639418374566,
+    "ray_late_energy_scale": 15.758383050271593,
     "rays": 100000,
     "histogram_seconds": 0.004,
     "control_db": [

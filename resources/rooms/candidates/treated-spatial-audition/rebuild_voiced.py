@@ -108,7 +108,7 @@ def rebuild_from_template(template, settings, work, jobs):
     recipe = settings["neutral_reference"]
     definition = json.loads(spatial_definition.read_bytes())
     definition.update(id="treated-spatial-audition-neutral", name="Neutral late reference",
-                      kind="hybrid-shoebox-v2", late_energy=recipe["ray_late_energy"])
+                      kind="hybrid-shoebox-v2", late_energy="ray-reference")
     definition["late"].update(rays=recipe["rays"], histogram_seconds=recipe["histogram_seconds"])
     del definition["late"]["source_positions"]  # Shared field over the generator's reference positions.
     neutral_definition = work / "neutral-definition.json"
@@ -123,7 +123,7 @@ def rebuild_from_template(template, settings, work, jobs):
     reference = (reference / np.sqrt(energy)).astype("<f4")
     if hashlib.sha256(reference).hexdigest() != recipe["late_sha256"][str(rate)]:
         raise ValueError("Rebuilt neutral late FIR digest mismatch")
-    reference_room["late_energy"] *= energy
+    reference_room["late_energy"] *= recipe["ray_late_energy_scale"] * energy
 
     ray = generate(spatial_definition, work / "spatial", "--spatial-field-version", "1")
     field, energy = voiced_field(ray, (reference_room, reference), settings)
