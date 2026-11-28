@@ -18,6 +18,89 @@ mod common;
 use common::fixture;
 
 #[test]
+fn spatial_lfe_keeps_emissions_on_their_speakers_across_a_mid_block_reassignment() {
+    use mradm_dsp::room::calibration::{Feed, Speaker, SpeakerLayout};
+    let base = fixture();
+    let mut profile = (*base.room.profile).clone();
+    let cal = common::spatial_calibration(profile.sample_rate);
+    let pair = cal.spatial_lfe.clone().unwrap();
+    profile.calibration = Some(cal);
+    let room = PreparedRoom::new(Arc::new(profile), base.room.hrir.clone()).unwrap();
+    let mut actual = Session::new(
+        Arc::new(PreparedSet::new(Arc::new(room)).unwrap()),
+        0.,
+        true,
+        false,
+    )
+    .unwrap();
+    let mut reference = Session::new(base, 1., true, false).unwrap();
+    let speakers = [0, 1].map(|side| RoomDescription {
+        id: side as u64 + 1,
+        role: 1,
+        position: pair[side].position,
+        ..Default::default()
+    });
+    reference.configure(&speakers).unwrap();
+    let bound = |side: usize| RoomDescription {
+        id: 1,
+        role: 2,
+        speaker: Some(Speaker {
+            feed: Feed {
+                layout: SpeakerLayout::TwentyTwoTwo,
+                channel: [3, 9][side],
+            },
+            nominal: [0., 1., 0.],
+            source_nominal: None,
+        }),
+        ..Default::default()
+    };
+    actual.configure(&[bound(0)]).unwrap();
+    let mut pcm = vec![0.; 9216];
+    let mut electrical = [vec![0.; pcm.len()], vec![0.; pcm.len()]];
+    for (side, index, value) in [(0, 89, 0.5), (1, 93, -0.5), (1, 4001, 0.21)] {
+        pcm[index] = value;
+        let spec = &pair[side];
+        for (tap, coefficient) in spec.fir.iter().enumerate() {
+            electrical[side][index + spec.trim.delay + tap] +=
+                (f64::from(value) * spec.trim.gain) as f32 * coefficient;
+        }
+    }
+    let mut peak = 0f32;
+    for (start, end) in [(0, 91), (91, 513), (513, 4011), (4011, 9216)] {
+        if start == 91 {
+            actual.configure(&[bound(1)]).unwrap();
+        }
+        if start == 513 {
+            actual.set_pose([65., 0., 0.]).unwrap();
+            reference.set_pose([65., 0., 0.]).unwrap();
+        }
+        if start == 4011 {
+            actual.configure(&[]).unwrap();
+        }
+        let mut a = vec![0.; 2 * (end - start)];
+        let mut b = a.clone();
+        let sources = (start != 4011).then_some(Some(&pcm[start..end]));
+        actual
+            .process(end - start, sources.into_iter(), &[], &[], &mut a)
+            .unwrap();
+        reference
+            .process(
+                end - start,
+                electrical.iter().map(|x| Some(&x[start..end])),
+                &[],
+                &[],
+                &mut b,
+            )
+            .unwrap();
+        for (&v, &w) in a.iter().zip(&b) {
+            peak = peak.max(w.abs());
+            assert!((v - w).abs() < 1e-6, "{start}: {v} vs {w}");
+        }
+    }
+    assert!(peak > 0.1);
+}
+
+#[test]
 fn screen_warp_follows_authored_ramps_and_switches_at_the_event_sample() {
     use mradm_dsp::room::screen::{RoomScreenGeometry, RoomScreens};
     let mut session = Session::new(fixture(), 1.5, true, true).unwrap();

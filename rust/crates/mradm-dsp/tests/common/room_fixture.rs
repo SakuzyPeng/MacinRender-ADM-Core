@@ -11,6 +11,25 @@ use mradm_dsp::{
 };
 use std::sync::Arc;
 
+#[allow(dead_code)]
+pub fn spatial_calibration(rate: u32) -> mradm_dsp::room::calibration::Calibration {
+    let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/room/variant-manifests/speaker-room.json"
+    ))
+    .unwrap();
+    let cal = &mut manifest["speaker_calibration"];
+    cal["version"] = 2.into();
+    for (label, azimuth, radius) in [("LFE1", 45, 1.2), ("LFE2", -45, 1.7)] {
+        cal["spatial_lfe"][label] = serde_json::json!({
+            "azimuth": azimuth, "elevation": -30, "distance_metres": radius, "fir": cal["lfe_fir"]
+        });
+    }
+    mradm_dsp::room::calibration::Calibration::parse(cal, rate, &mut |_, _| {
+        Ok(include_bytes!("../../../../../tests/fixtures/room/synthetic/eq.f64").to_vec())
+    })
+    .unwrap()
+}
+
 pub fn fixture() -> Arc<PreparedSet> {
     fixture_with_quality(Quality::Exact)
 }

@@ -60,6 +60,8 @@ Scene 全频音箱跨过标称位置时，一个连续读点在校准延时与�
 
 LFE 使用同一监听点测得的因果 FIR，20–120 Hz 相对中置目标为 +10 dB。22.2 的 LFE1 和 LFE2 分别经过各自的通道延时和增益，再相加并通过共用的 LFE FIR。ROOM 将正前方参考位置的双耳房间响应取平均，用同一个低音信号馈送两耳。校准以头部中心的全向接收器为参考，500 Hz–2 kHz 粉红噪声复测全频电平。48/96 kHz 的全频箱间电平差均小于 0.02 dB，直达声到达时间差小于一个对应采样。听者个人 HRIR 和下游耳机补偿另行选用。
 
-`room.json` 的 `kind` 选择逐墙吸收模型（`hybrid-shoebox-v1`）或分区材料模型（`hybrid-shoebox-v2`）。这两种模型都支持两种清单格式。没有 `speaker_calibration` 的清单使用顶层 `version: 1`，带此字段的清单使用顶层 `version: 2`，当前校准数据自身的 `speaker_calibration.version` 为 1。`room-check` 输出的顶层版本属于 `mradm.room-prepared` 检查报告。
+`room.json` 的 `kind` 选择逐墙吸收模型（`hybrid-shoebox-v1`）或分区材料模型（`hybrid-shoebox-v2`）。两种模型都支持两种清单格式。普通清单使用顶层 `version: 1`，带 `speaker_calibration` 的清单使用顶层 `version: 2`。`room-check` 的 `version` 属于检查报告，`room_manifest_version` 和 `kind` 分别给出被检查清单的版本和声学模型。
+
+`speaker_calibration.version` 为 1 的包按上述正前方参考响应播放。版本 2 在 `spatial_lfe` 中分别给出 22.2 的 `LFE1` 和 `LFE2` 的方位角、仰角、距听者的米数和各自的校准 FIR。两只低音箱有独立的电气历史，按世界坐标经过各自的传播、墙面反射和随头部姿态更新的双耳响应。绑定在块内改变时，先前送入的样本和尾声仍由原来的箱子发声。7.1.4、9.1.6 的单 LFE 使用正前方校准。三种渲染流程均读取同一校准格式。
 
 `layouts` 以布局名为键，各项按 `mradm input-layouts` 的 WAVE 顺序声明 `delay_frames` 和 `gain_db`。`lfe_fir` 使用经长度及 SHA-256 校验的一维小端 f64 数组。制作工具核对原房间的字节摘要、采样率、标签顺序、三种布局的测量配置和 FIR 一致性，然后生成新目录。当前算法报告 256 帧块 FIFO，逐箱延时和完整低频 FIR 另计入适用会话的尾声、换房和跳转预滚。

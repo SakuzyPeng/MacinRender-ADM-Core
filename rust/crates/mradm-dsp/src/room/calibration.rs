@@ -35,6 +35,16 @@ pub struct Feed {
     pub channel: u8,
 }
 
+impl Feed {
+    pub fn dual_lfe(self) -> Option<usize> {
+        match (self.layout, self.channel) {
+            (SpeakerLayout::TwentyTwoTwo, 3) => Some(0),
+            (SpeakerLayout::TwentyTwoTwo, 9) => Some(1),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Speaker {
     pub feed: Feed,
@@ -67,9 +77,36 @@ pub struct Trim {
 }
 
 #[derive(Clone)]
+pub struct SpatialLfe {
+    /// Listener-relative Cartesian position in ADM axes, in metres.
+    pub position: [f32; 3],
+    pub fir: Vec<f32>,
+    pub trim: Trim,
+}
+
+fn read_fir(
+    asset: &Value,
+    rate: u32,
+    read: &mut impl FnMut(&str, usize) -> Result<Vec<u8>>,
+) -> Result<Vec<f32>> {
+    let invalid = || Error::InvalidArgument("Invalid room speaker calibration FIR");
+    let shape = asset["shape"]
+        .as_array()
+        .filter(|s| s.len() == 1)
+        .ok_or_else(invalid)?;
+    integer(&shape[0], 2 * rate as usize)?;
+    let (_, impulse) = Array::f64(asset, read)?;
+    if impulse.iter().any(|v| !(*v as f32).is_finite()) {
+        return Err(invalid());
+    }
+    Ok(impulse.into_iter().map(|v| v as f32).collect())
+}
+
+#[derive(Clone)]
 pub struct Calibration {
     layouts: [Vec<Trim>; 3],
     pub lfe: Vec<f32>,
+    pub spatial_lfe: Option<[SpatialLfe; 2]>,
     pub max_delay: usize,
     tails: [usize; 3],
 }
@@ -81,7 +118,8 @@ impl Calibration {
         read: &mut impl FnMut(&str, usize) -> Result<Vec<u8>>,
     ) -> Result<Self> {
         let invalid = || Error::InvalidArgument("Invalid room speaker calibration");
-        if value["version"] != 1 {
+        let spatial = value.get("spatial_lfe");
+        if value["version"] != if spatial.is_some() { 2 } else { 1 } {
             return Err(invalid());
         }
         let sets = value["layouts"].as_object().ok_or_else(invalid)?;
@@ -112,29 +150,57 @@ impl Calibration {
                 layouts[layout as usize].push(Trim { delay, gain });
             }
         }
-        let shape = value["lfe_fir"]["shape"]
-            .as_array()
-            .filter(|s| s.len() == 1)
-            .ok_or_else(invalid)?;
-        integer(&shape[0], 2 * rate as usize)?;
-        let (_, impulse) = Array::f64(&value["lfe_fir"], read)?;
-        if impulse.iter().any(|v| !(*v as f32).is_finite()) {
-            return Err(invalid());
-        }
+        let spatial_lfe = if let Some(data) = spatial {
+            let entries = data
+                .as_object()
+                .filter(|m| m.len() == 2)
+                .ok_or_else(invalid)?;
+            let trims = &layouts[SpeakerLayout::TwentyTwoTwo as usize];
+            let mut sub = |name: &str, channel: usize| -> Result<SpatialLfe> {
+                let row = entries.get(name).ok_or_else(invalid)?;
+                let trim = *trims.get(channel).ok_or_else(invalid)?;
+                let az = number(&row["azimuth"])?;
+                let el = number(&row["elevation"])?;
+                let distance = number(&row["distance_metres"])?;
+                if !(-180. ..=180.).contains(&az) || !(-90. ..=90.).contains(&el) || distance <= 0.
+                {
+                    return Err(invalid());
+                }
+                Ok(SpatialLfe {
+                    position: super::loading::polar(az as f32, el as f32, distance as f32)?,
+                    trim,
+                    fir: read_fir(&row["fir"], rate, read)?,
+                })
+            };
+            Some([sub("LFE1", 3)?, sub("LFE2", 9)?])
+        } else {
+            None
+        };
+        let lfe = read_fir(&value["lfe_fir"], rate, read)?;
         let tails = SpeakerLayout::ALL.map(|layout| {
             layouts[layout as usize]
                 .iter()
                 .enumerate()
                 .map(|(i, t)| {
-                    let lfe = i == 3 || (layout == SpeakerLayout::TwentyTwoTwo && i == 9);
-                    t.delay + if lfe { impulse.len() - 1 } else { 0 }
+                    let dual = Feed {
+                        layout,
+                        channel: i as u8,
+                    }
+                    .dual_lfe();
+                    let taps = match (dual, &spatial_lfe) {
+                        (Some(side), Some(pair)) => pair[side].fir.len(),
+                        _ if i == 3 || dual.is_some() => lfe.len(),
+                        _ => 1,
+                    };
+                    t.delay + taps - 1
                 })
                 .max()
                 .unwrap_or(0)
         });
         Ok(Self {
             layouts,
-            lfe: impulse.into_iter().map(|v| v as f32).collect(),
+            lfe,
+            spatial_lfe,
             max_delay,
             tails,
         })

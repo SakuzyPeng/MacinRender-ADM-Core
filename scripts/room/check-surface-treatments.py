@@ -85,7 +85,9 @@ def checked_file(root, entry):
 def stage_wall_variant(root, room, scratch):
     entries = list(room["assets"].values())
     if "speaker_calibration" in room:
-        entries.append(room["speaker_calibration"]["lfe_fir"])
+        calibration = room["speaker_calibration"]
+        entries.append(calibration["lfe_fir"])
+        entries.extend(s["fir"] for s in calibration.get("spatial_lfe", {}).values())
     for entry in entries:
         data = checked_file(root, entry)
         (scratch / entry["file"]).write_bytes(data)

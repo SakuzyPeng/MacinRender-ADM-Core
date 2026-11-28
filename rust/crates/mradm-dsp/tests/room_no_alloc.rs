@@ -96,17 +96,7 @@ fn verify_quality(quality: Quality, collection: bool, rate: u32, automatic: bool
         );
     }
     if zoned {
-        use mradm_dsp::room::calibration::Calibration;
-        let data: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/room/variant-manifests/speaker-room.json"
-        ))
-        .unwrap();
-        profile.calibration = Some(
-            Calibration::parse(&data["speaker_calibration"], rate, &mut |_, _| {
-                Ok(include_bytes!("../../../../tests/fixtures/room/synthetic/eq.f64").to_vec())
-            })
-            .unwrap(),
-        );
+        profile.calibration = Some(common::spatial_calibration(rate));
     }
     profile.late_directions = (0..32)
         .map(|i| base.room.profile.late_directions[i % 6])
@@ -152,18 +142,22 @@ fn verify_quality(quality: Quality, collection: bool, rate: u32, automatic: bool
     let descriptions: Vec<_> = (0..8)
         .map(|id| RoomDescription {
             id,
-            role: if zoned && id == 3 {
+            role: if zoned && (id == 3 || id == 6) {
                 2
             } else if zoned && id == 1 {
                 1
             } else {
                 0
             },
-            speaker: (zoned && (id == 1 || id == 3)).then_some(
+            speaker: (zoned && (id == 1 || id == 3 || id == 6)).then_some(
                 mradm_dsp::room::calibration::Speaker {
                     feed: mradm_dsp::room::calibration::Feed {
-                        layout: mradm_dsp::room::calibration::SpeakerLayout::SevenOneFour,
-                        channel: id as u8,
+                        layout: if id == 6 {
+                            mradm_dsp::room::calibration::SpeakerLayout::TwentyTwoTwo
+                        } else {
+                            mradm_dsp::room::calibration::SpeakerLayout::SevenOneFour
+                        },
+                        channel: if id == 6 { 9 } else { id as u8 },
                     },
                     nominal: [-0.5, 0.8, 0.2],
                     source_nominal: None,

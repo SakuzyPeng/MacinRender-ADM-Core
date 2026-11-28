@@ -2,7 +2,7 @@
 //! 256 frames of processing latency; it makes fragmented input bit-identical.
 use super::{
     BLOCK,
-    calibration::{Calibration, Feed, FeedDelay, same_position},
+    calibration::{Calibration, Feed, FeedDelay, SpatialLfe, Trim, same_position},
     control::{self, Control, RoomCommand, RoomDescription, RoomOverride, State},
     geometry::{self, Position, WeightedPosition},
     partition::{Dynamic, Long, LongFilters},
@@ -29,6 +29,7 @@ pub struct PreparedSet {
     pub room: Arc<PreparedRoom>,
     pub lfe: Arc<LongFilters>,
     speaker_lfe: Option<Arc<LongFilters>>,
+    spatial_lfe: Vec<Arc<LongFilters>>,
     workers: Arc<super::workers::Workers>,
 }
 impl PreparedSet {
@@ -49,6 +50,23 @@ impl PreparedSet {
             .as_ref()
             .map(|c| LongFilters::with_policy(1, &c.lfe, room.quality.fft()))
             .transpose()?;
+        let mut spatial_lfe = Vec::new();
+        if let Some(pair) = room
+            .profile
+            .calibration
+            .as_ref()
+            .and_then(|c| c.spatial_lfe.as_ref())
+        {
+            for sub in pair {
+                let p = geometry::position(&room.profile, sub.position, 1., [1., 0., 0.])?;
+                if p.constrained {
+                    return Err(Error::InvalidArgument(
+                        "Spatial LFE position outside the usable room",
+                    ));
+                }
+                spatial_lfe.push(LongFilters::with_policy(1, &sub.fir, room.quality.fft())?);
+            }
+        }
         Ok(Self {
             #[cfg(feature = "room-gpu-experiment")]
             gpu_factory: None,
@@ -61,6 +79,7 @@ impl PreparedSet {
             room,
             lfe,
             speaker_lfe,
+            spatial_lfe,
             workers: super::workers::shared()?,
         })
     }
@@ -87,6 +106,7 @@ impl PreparedSet {
             room: self.room.clone(),
             lfe: self.lfe.clone(),
             speaker_lfe: self.speaker_lfe.clone(),
+            spatial_lfe: self.spatial_lfe.clone(),
             workers: self.workers.clone(),
         })
     }
@@ -116,6 +136,7 @@ impl PreparedSet {
             room: self.room.clone(),
             lfe: self.lfe.clone(),
             speaker_lfe: self.speaker_lfe.clone(),
+            spatial_lfe: self.spatial_lfe.clone(),
             workers: self.workers.clone(),
         })
     }
@@ -141,7 +162,13 @@ impl PreparedSet {
             .saturating_add(super::diffuse_tail(self.room.profile.sample_rate))
             .max(self.lfe.history_frames() + BLOCK)
             + self.speaker_lfe.as_ref().map_or(0, |f| {
-                f.history_frames() + self.room.profile.calibration.as_ref().unwrap().max_delay
+                self.spatial_lfe
+                    .iter()
+                    .map(|s| s.history_frames())
+                    .max()
+                    .unwrap_or(0)
+                    .max(f.history_frames())
+                    + self.room.profile.calibration.as_ref().unwrap().max_delay
             })
     }
 }
@@ -704,6 +731,27 @@ struct Voice {
 }
 
 impl Voice {
+    fn new(room: &Arc<PreparedRoom>, position: Position) -> Result<Self> {
+        Ok(Self {
+            emitter: Emitter::new(room.clone(), position)?,
+            shape: None,
+            until: 0,
+            constrained: false,
+            work: ResponseWork::new(room)?,
+            samples: [WeightedPosition::default(); MAX_SAMPLES],
+            direct: [0.; BLOCK * 2],
+            early: [0.; BLOCK * 2],
+            send: [0.; BLOCK],
+        })
+    }
+
+    fn reset(&mut self) {
+        self.emitter.reset();
+        self.shape = None;
+        self.until = 0;
+        self.constrained = false;
+    }
+
     // Explicit state and prepared scratch avoid allocations in the processing path.
     #[allow(clippy::too_many_arguments)]
     fn render(
@@ -879,7 +927,71 @@ struct Voices {
     voices: Vec<Voice>,
     inputs: Vec<VoiceInput>,
     calibrated_lfe: Option<[f32; BLOCK]>,
+    spatial_lfe: Vec<Subwoofer>,
     block: Option<VoiceBlock>,
+}
+
+/// Fixed physical speaker. Its electrical and acoustic tails belong to the room,
+/// so changing the source set cannot move a queued sample to another speaker.
+struct Subwoofer {
+    samples: [f32; BLOCK],
+    trim: Trim,
+    delay: FeedDelay,
+    filter: Long,
+    started: bool,
+    input: VoiceInput,
+    voice: Voice,
+}
+impl Subwoofer {
+    fn new(room: &Arc<PreparedRoom>, spec: &SpatialLfe, filter: &Arc<LongFilters>) -> Result<Self> {
+        let position = geometry::position(&room.profile, spec.position, 1., [1., 0., 0.])?;
+        Ok(Self {
+            samples: [0.; BLOCK],
+            trim: spec.trim,
+            delay: FeedDelay::new(spec.trim.delay),
+            filter: Long::new(filter.clone())?,
+            started: false,
+            input: VoiceInput {
+                description: RoomDescription {
+                    role: 1,
+                    position: spec.position,
+                    ..Default::default()
+                },
+                states: [State {
+                    position: spec.position,
+                    ..State::default()
+                }; BLOCK],
+                ..Default::default()
+            },
+            voice: Voice::new(room, position)?,
+        })
+    }
+    fn render(&mut self, room: &PreparedRoom, block: &VoiceBlock) -> Result<()> {
+        if !self.started {
+            return Ok(());
+        }
+        for sample in &mut self.samples {
+            *sample = self.delay.next(*sample, Some(self.trim));
+        }
+        self.filter.process(&self.samples, &mut self.input.world)?;
+        // The calibration stores the measured position in metres.
+        render_voice(
+            &mut self.voice,
+            room,
+            &self.input,
+            &VoiceBlock {
+                metres: 1.,
+                ..*block
+            },
+        )
+    }
+    fn reset(&mut self) {
+        self.delay.reset();
+        self.filter.reset();
+        self.voice.reset();
+        self.samples.fill(0.);
+        self.started = false;
+    }
 }
 fn render_voice(
     voice: &mut Voice,
@@ -903,10 +1015,17 @@ fn render_voice(
     )
 }
 impl Voices {
+    fn render_subwoofers(&mut self, block: &VoiceBlock) -> Result<()> {
+        for sub in &mut self.spatial_lfe {
+            sub.render(&self.room, block)?;
+        }
+        Ok(())
+    }
     fn render(&mut self) -> Result<()> {
         let block = self
             .block
             .ok_or(Error::InvalidArgument("Missing room block"))?;
+        self.render_subwoofers(&block)?;
         let room = &self.room;
         let render =
             |(voice, slot): (&mut Voice, &VoiceInput)| render_voice(voice, room, slot, &block);
@@ -1070,6 +1189,8 @@ impl BlockJob {
                 "Mismatched paired room source counts",
             ));
         }
+        current.render_subwoofers(&a)?;
+        incoming.render_subwoofers(&b)?;
         let Voices {
             room: room_a,
             voices: voices_a,
@@ -1183,6 +1304,21 @@ struct InstanceOutput {
     wet: [f32; 2 * BLOCK],
 }
 impl InstanceOutput {
+    fn add_subwoofer_sends(&mut self, group: &Voices) {
+        for sub in group.spatial_lfe.iter().filter(|s| s.started) {
+            for (out, sample) in self.send.iter_mut().zip(sub.voice.send.iter()) {
+                *out += sample;
+            }
+        }
+    }
+    fn add_subwoofer_short(&mut self, group: &Voices) {
+        for sub in group.spatial_lfe.iter().filter(|s| s.started) {
+            for i in 0..2 * BLOCK {
+                self.direct[i] += sub.voice.direct[i];
+                self.wet[i] += sub.voice.early[i];
+            }
+        }
+    }
     fn process_lfe(&mut self, group: &Voices, block: &VoiceBlock) -> Result<()> {
         if block.excitation
             && let Some(filtered) = &group.calibrated_lfe
@@ -1214,6 +1350,7 @@ impl InstanceOutput {
                 }
             }
         }
+        self.add_subwoofer_sends(group);
         self.field.begin_field(&self.send)?;
         self.process_lfe(group, &block)
     }
@@ -1234,6 +1371,7 @@ impl InstanceOutput {
                 }
             }
         }
+        self.add_subwoofer_short(group);
         for i in 0..BLOCK {
             for ear in 0..2 {
                 self.wet[ear * BLOCK + i] += self.lfe_output[i];
@@ -1276,6 +1414,8 @@ impl InstanceOutput {
             }
         }
         drop(profile);
+        self.add_subwoofer_sends(group);
+        self.add_subwoofer_short(group);
         self.field.begin_field(&self.send)?;
         self.process_lfe(group, &block)?;
         for i in 0..BLOCK {
@@ -1289,7 +1429,7 @@ impl InstanceOutput {
 }
 
 /// Per-room electrical history. Old and incoming rooms advance independently
-/// through warmup and fading; the shared LFE FIR sees both bass feeds in stable source order.
+/// through warmup and fading. Feed assignments are sampled at emission time.
 struct SpeakerInputs {
     delays: Vec<FeedDelay>,
     filter: Long,
@@ -1302,7 +1442,7 @@ impl SpeakerInputs {
         calibration: &Calibration,
         slots: &[Slot],
         order: &[usize],
-        inputs: &mut [VoiceInput],
+        group: &mut Voices,
         start: u64,
         scene: bool,
     ) -> Result<Option<[f32; BLOCK]>> {
@@ -1328,7 +1468,7 @@ impl SpeakerInputs {
             {
                 continue;
             }
-            let input = &mut inputs[index];
+            let input = &mut group.inputs[index];
             if let Some(speaker) = speaker
                 && speaker.source_nominal.is_some()
             {
@@ -1354,7 +1494,19 @@ impl SpeakerInputs {
             }
             let lfe = slot.description.role == 2;
             for (i, sample) in input.world.iter_mut().enumerate() {
-                let trim = slot.feeds[i].and_then(|f| calibration.trim(f));
+                let feed = slot.feeds[i];
+                if lfe
+                    && let Some(sub) = feed
+                        .and_then(Feed::dual_lfe)
+                        .and_then(|side| group.spatial_lfe.get_mut(side))
+                {
+                    sub.samples[i] += std::mem::take(sample);
+                    sub.started = true;
+                    // Drain any front-reference emission queued under a previous topology.
+                    bass[i] += delay.next(0., None);
+                    continue;
+                }
+                let trim = feed.and_then(|f| calibration.trim(f));
                 let due = delay.next(*sample, trim);
                 if trim.is_some() {
                     *sample = 0.;
@@ -1395,6 +1547,18 @@ impl Instance {
         if capacity > MAX_SOURCES {
             return Err(Error::InvalidArgument("Room source capacity exceeded"));
         }
+        let mut spatial_lfe = Vec::new();
+        if let Some(pair) = prepared
+            .room
+            .profile
+            .calibration
+            .as_ref()
+            .and_then(|c| c.spatial_lfe.as_ref())
+        {
+            for (sub, filter) in pair.iter().zip(&prepared.spatial_lfe) {
+                spatial_lfe.push(Subwoofer::new(&prepared.room, sub, filter)?);
+            }
+        }
         let mut result = Self {
             group: Arc::new(Mutex::new(Voices {
                 #[cfg(feature = "room-gpu-experiment")]
@@ -1415,6 +1579,7 @@ impl Instance {
                 voices: Vec::with_capacity(capacity),
                 inputs: Vec::with_capacity(capacity),
                 calibrated_lfe: None,
+                spatial_lfe,
                 block: None,
             })),
             output: Arc::new(Mutex::new(InstanceOutput {
@@ -1475,17 +1640,9 @@ impl Instance {
             group.inputs.push(VoiceInput::default());
             let position =
                 geometry::position(&self.prepared.room.profile, [0., 1., 0.], 1.5, [1., 0., 0.])?;
-            group.voices.push(Voice {
-                emitter: Emitter::new(self.prepared.room.clone(), position)?,
-                shape: None,
-                until: 0,
-                constrained: false,
-                work: ResponseWork::new(&self.prepared.room)?,
-                samples: [WeightedPosition::default(); MAX_SAMPLES],
-                direct: [0.; BLOCK * 2],
-                early: [0.; BLOCK * 2],
-                send: [0.; BLOCK],
-            });
+            group
+                .voices
+                .push(Voice::new(&self.prepared.room, position)?);
             #[cfg(feature = "room-gpu-experiment")]
             if group.gpu.is_some() {
                 group.voices.last_mut().unwrap().emitter.enable_gpu()?;
@@ -1505,11 +1662,14 @@ impl Instance {
                 delay.reset();
             }
         }
-        for voice in &mut self.group.lock().unwrap().voices {
-            voice.emitter.reset();
-            voice.shape = None;
-            voice.until = 0;
-            voice.constrained = false;
+        {
+            let mut group = self.group.lock().unwrap();
+            for voice in &mut group.voices {
+                voice.reset();
+            }
+            for sub in &mut group.spatial_lfe {
+                sub.reset();
+            }
         }
         let mut output = self.output.lock().unwrap();
         output.field.reset();
@@ -1522,11 +1682,7 @@ impl Instance {
             stage.delays[index].reset();
         }
         let mut group = self.group.lock().unwrap();
-        let voice = &mut group.voices[index];
-        voice.emitter.reset();
-        voice.shape = None;
-        voice.until = 0;
-        voice.constrained = false;
+        group.voices[index].reset();
     }
     // Explicit state and prepared scratch avoid allocations in the processing path.
     #[allow(clippy::too_many_arguments)]
@@ -1546,6 +1702,9 @@ impl Instance {
     ) -> Result<()> {
         {
             let mut group = self.group.lock().unwrap();
+            for sub in &mut group.spatial_lfe {
+                sub.samples.fill(0.);
+            }
             for (input, slot) in group.inputs.iter_mut().zip(slots) {
                 input.description = slot.description;
                 input.screen = slot.screen;
@@ -1567,7 +1726,7 @@ impl Instance {
                     (&mut self.speakers, &self.prepared.room.profile.calibration)
             {
                 group.calibrated_lfe =
-                    stage.process(cal, slots, order, &mut group.inputs, start, scene)?;
+                    stage.process(cal, slots, order, &mut group, start, scene)?;
             }
             group.block = Some(VoiceBlock {
                 marks: *marks,
@@ -2076,9 +2235,26 @@ impl Session {
             state.head_locked = live.head_locked;
         }
         if slot.description.role == 2 {
+            let profile = &room.prepared.room.profile;
+            let sub = slot
+                .description
+                .speaker
+                .and_then(|s| s.feed.dual_lfe())
+                .and_then(|side| {
+                    profile
+                        .calibration
+                        .as_ref()?
+                        .spatial_lfe
+                        .as_ref()
+                        .map(|pair| pair[side].position)
+                });
             return geometry::position(
-                &room.prepared.room.profile,
-                [0., room.prepared.room.profile.reference_distance as f32, 0.],
+                profile,
+                sub.filter(|_| self.metres == 0.).unwrap_or([
+                    0.,
+                    profile.reference_distance as f32,
+                    0.,
+                ]),
                 1.,
                 [1., 0., 0.],
             )

@@ -399,3 +399,10 @@ python3 scripts/room/package-speaker-calibration.py --room /path/original/room.j
 ```
 
 输入为对应采样率的三份 `mradm.offline-speaker-calibration` 配置和实测 LFE FIR。将生成的 `room.json` 直接传给 ROOM 或选择为监听房间。完整音箱布局在引擎内施加一次校准；将已做过逐箱校准的 PCM 复送时选用原始房间包。[原生校准的几何、时序和 FIR](../../docs/architecture/ROOM_TREATED_REFERENCE.md#固定虚拟音箱校准)
+
+对已有的正前方参考校准包，可在布局标称方向（22.2 为 ±45°、仰角 −30°）分别测量两只低音箱。工具以房间参考距离摆位，受墙面留距约束。以头部中心全向接收器测量中置和两只低音箱，按各自 20–120 Hz 粉红噪声响应拟合因果 FIR，再在 40–100 Hz 内对齐相位。输出是独立房间包，清单记录逐箱位置、实测分带电平和延时。自定义实测摆位也可通过版本 2 的 22.2 离线配置提供 `spatial_lfe`，每个标签含 `azimuth`、`elevation`、`distance_metres` 和 `fir`。
+
+```sh
+python3 scripts/room/package-speaker-calibration.py --room /path/calibrated-room/room.json \
+  --spatial-lfe-probe build/release/mr_adm_room_omni --mradm build/release/mradm --output /path/spatial-room
+```

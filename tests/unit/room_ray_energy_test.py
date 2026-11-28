@@ -334,12 +334,20 @@ class ZonedSurfaces(unittest.TestCase):
             payload = (root / fir["file"]).read_bytes()
             fir["file"] = "speaker-lfe.f64"
             (root / fir["file"]).write_bytes(payload)
+            calibration["version"] = 2
+            calibration["spatial_lfe"] = {}
+            for label in ("LFE1", "LFE2"):
+                asset = dict(fir, file=f"speaker-{label.lower()}.f64")
+                (root / asset["file"]).write_bytes(payload)
+                calibration["spatial_lfe"][label] = dict(fir=asset)
             room = dict(self.base, version=2, speaker_calibration=calibration)
             target = Path(work) / "variant"
             target.mkdir()
             manifest = stage(root, room, target)
             self.assertEqual(json.loads(manifest.read_bytes()), room)
             self.assertEqual((target / fir["file"]).read_bytes(), payload)
+            for sub in calibration["spatial_lfe"].values():
+                self.assertEqual((target / sub["fir"]["file"]).read_bytes(), payload)
             (root / fir["file"]).write_bytes(bytes(len(payload)))
             with self.assertRaisesRegex(ValueError, "integrity failure.*speaker-lfe"):
                 stage(root, room, target)

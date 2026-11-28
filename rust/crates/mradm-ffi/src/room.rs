@@ -155,6 +155,8 @@ pub(crate) fn description(
 ) -> Result<CString> {
     let room = &prepared.room;
     let mut value = serde_json::json!({"schema":"mradm.room-prepared","version":1,
+        "room_manifest_version": if room.profile.calibration.is_some() { 2 } else { 1 },
+        "kind": if room.profile.surfaces.is_some() { "hybrid-shoebox-v2" } else { "hybrid-shoebox-v1" },
         "id":room.profile.id,"name":room.profile.name,"room_hash":room.profile.identity,
         "quality":room.quality.name(),"processing_policy":room.quality.policy(),
         "reflection_update_frames":room.quality.reflection_frames_at(room.profile.sample_rate),
@@ -181,12 +183,16 @@ pub(crate) fn description(
         "windows_mmcss_workers":crate::room_environment::mmcss_workers(),
         "scope":"Validated resource integrity; acoustic and realtime acceptance are separate."});
     if let Some(c) = &room.profile.calibration {
-        value["speaker_calibration"] = serde_json::json!({"version":1,
+        value["speaker_calibration"] = serde_json::json!({"version":if c.spatial_lfe.is_some() {2} else {1},
             "layouts":c.layouts().map(|l|l.id()).collect::<Vec<_>>(),
             "automatic_mapping":metres==0., "lfe_fir_taps":c.lfe.len()});
-    }
-    if room.profile.surfaces.is_some() {
-        value["kind"] = "hybrid-shoebox-v2".into();
+        if let Some(pair) = &c.spatial_lfe {
+            for (name, sub) in ["LFE1", "LFE2"].into_iter().zip(pair) {
+                value["speaker_calibration"]["spatial_lfe"][name] = serde_json::json!({
+                    "position_adm_metres":sub.position, "fir_taps":sub.fir.len(), "delay_frames":sub.trim.delay
+                });
+            }
+        }
     }
     if let Some(collection) = &room.hrir.data.collection {
         value["hrtf_collection"] = collection.summary();
