@@ -8,16 +8,14 @@ import ray_energy as ray
 
 
 def source_band(task):
-    config, room, directions, position, bands = task
+    config, room, directions, position, bands, width, bins = task
     # Common random numbers couple measurements across space. Scattering paths
     # and their arrival times still depend on the actual geometry.
     rng = np.random.default_rng(np.random.SeedSequence(config["seed"], spawn_key=(0, bands[0])))
     times, arrival, energy, scattered = ray.trace_source(config, room, position, rng, bands, track_scatter=True)
     direct = position["distance"] / room["speed_of_sound"]
     part = ray.binned(config, room, directions, times, arrival, energy, direct, bands)
-    width = min(.001, config["histogram_seconds"])
     duration = room["early_fade_seconds"][1]
-    bins = ray.bin_count_for(duration, width)
     early = np.zeros((len(directions), len(bands), bins))
     relative = np.maximum(0., times - direct)
     use = scattered & (relative < duration)
@@ -51,14 +49,17 @@ def generate(room, late, bands, directions, tool_dir, jobs, spatial_version=2):
     early_fields = np.empty((*shape, round(end * rate)), dtype="<f4")
     groups = ray.scattering_groups(config["materials"]["scattering"])
     early_width = min(.001, config["histogram_seconds"])
+    # Version 1 interpolates against every allocated bin, including an empty
+    # terminal bin when the historical floating-point quotient rounded up.
+    early_bins = math.ceil(end / early_width) if spatial_version == 1 else ray.bin_count_for(end, early_width)
     reports = []
     pool = ProcessPoolExecutor(max_workers=jobs) if jobs > 1 else None
     try:
         for i, point in enumerate(points):
             hist = ray.Histogram(config, room, directions)
-            early = np.zeros((len(directions), 8, ray.bin_count_for(end, early_width)))
+            early = np.zeros((len(directions), 8, early_bins))
             early_hits = []
-            tasks = [(config, room, directions, point, group) for group in groups]
+            tasks = [(config, room, directions, point, group, early_width, early_bins) for group in groups]
             for part, scatter, hits in (pool.map(source_band, tasks) if pool else map(source_band, tasks)):
                 hist.merge(part)
                 early[:, part["bands"]] = scatter

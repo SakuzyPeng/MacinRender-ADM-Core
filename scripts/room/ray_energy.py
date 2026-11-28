@@ -682,14 +682,24 @@ def distribute_directions(energy, squares, hits, shape, starts, minimum, *, sour
     return finished, seams, smoothed
 
 
-def _add_physical_band(output, filtered, energy, samples, centres, edges, width, filter_power):
+def _add_physical_band(output, filtered, energy, samples, centres, edges, sampled_bins, width, filter_power):
     """Set the physical energy of each uninterrupted arrival interval before the final taper."""
     if filter_power == 0.:
         return
     changes = np.flatnonzero(np.diff(energy > 0., prepend=False, append=False))
     for first, stop in changes.reshape(-1, 2):
-        times = centres[first:stop]
-        levels = np.sqrt(energy[first:stop] / width)
+        amounts = energy[first:stop]
+        budget = amounts.sum()
+        if stop > sampled_bins:
+            # Fold only this arrival interval. Adjacent intervals retain their own
+            # calibration and a silent trailing bin keeps its zero-weight boundary.
+            keep = max(1, sampled_bins - first)
+            supported = amounts[:keep].copy()
+            supported[-1] += amounts[keep:].sum()
+            amounts = supported
+            first = min(first, sampled_bins - 1)
+        times = centres[first:first + len(amounts)]
+        levels = np.sqrt(amounts / width)
         if first:
             times, levels = np.r_[first * width, times], np.r_[0., levels]
         if stop < len(energy):
@@ -699,7 +709,7 @@ def _add_physical_band(output, filtered, energy, samples, centres, edges, width,
         measured = np.dot(carrier, carrier)
         if measured == 0.:
             raise RayEnergyError("Nonzero arrival energy has no sampled carrier support")
-        output[interval] += carrier * np.sqrt(energy[first:stop].sum() * filter_power / measured)
+        output[interval] += carrier * np.sqrt(budget * filter_power / measured)
 
 
 def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=None, *,
@@ -723,24 +733,15 @@ def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=
         if spatial_version == 1:
             index = np.minimum((samples[onset:] / width).astype(int), bins - 1)
         elif spatial_version == 2:
-            edges = np.searchsorted(samples, np.arange(bins + 1) * width)
-            edges[-1] = frames
-            # A trailing partial bin shorter than one sample period can contain zero
-            # samples or only the zero-weight start boundary; fold it into the final
-            # sampled bin so per-interval energy calibration always has carrier support.
-            def _empty_last_bin():
-                return bins > 1 and (
-                    edges[-2] >= frames
-                    or (edges[-2] == frames - 1 and samples[edges[-2]] <= (bins - 1) * width)
-                )
-            if _empty_last_bin():
-                energy = np.array(energy, dtype=np.float64, copy=True)
-                while _empty_last_bin():
-                    energy[:, :, bins - 2] += energy[:, :, bins - 1]
-                    bins -= 1
-                    energy = energy[:, :, :bins]
-                    centres = centres[:bins]
-                    edges = np.append(edges[:bins], frames)
+            # Compare internal boundaries in frames. Allow for rounding the bin
+            # time, adding the predelay and converting to the sample grid.
+            starts = (origin + np.arange(1, bins) * width) * sample_rate
+            nearest = np.rint(starts)
+            starts = np.where(np.abs(starts - nearest) <= 2 * np.spacing(starts), nearest, starts)
+            edges = np.r_[onset, np.minimum(np.ceil(starts), frames).astype(np.intp), frames]
+            # The start of an isolated arrival has zero weight. It needs a
+            # sample strictly after that boundary to carry its energy.
+            sampled_bins = 1 + np.searchsorted(starts, frames - 1)
         else:
             raise RayEnergyError("Unsupported spatial field synthesis version")
     for channel in range(directions):
@@ -758,8 +759,8 @@ def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=
                 noise = np.pad((low + high) / np.sqrt(2.), (1, max(0, length - len(low) - 1)))[:length]
             filtered = fftconvolve(noise, bands[band], mode="valid")
             if not normalize and spatial_version == 2:
-                _add_physical_band(field[channel], filtered, energy[channel, band], samples, centres, edges, width,
-                                   np.dot(bands[band], bands[band]))
+                _add_physical_band(field[channel], filtered, energy[channel, band], samples, centres, edges,
+                                   sampled_bins, width, np.dot(bands[band], bands[band]))
                 continue
             envelope = np.interp(samples, centres, np.sqrt(energy[channel, band] / width))
             carrier = filtered * envelope

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from scipy.signal import firwin, welch
@@ -107,23 +108,49 @@ class Physics(unittest.TestCase):
         self.assertEqual(ray.bin_count_for(0.56, 0.005), 112)
         self.assertEqual(ray.bin_count_for(0.07, 0.01), 7)
         self.assertEqual(ray.bin_count_for(0.025, 0.001), 25)
-        rate, width = 48000, 0.001
+        width = 0.001
         band = np.array([[.2, .6, .2]])
-        # 0.02801 s rounds to 1344 frames (0 samples in bin 28); 0.02502 s rounds to 1201 frames
-        # (1 sample sitting exactly on the zero-weight start boundary of bin 25).
-        for duration, expected_bins in ((0.02801, 29), (0.02502, 26)):
+        # No sample, a boundary sample, and a boundary displaced by predelay subtraction.
+        for rate, duration, origin, expected_bins in ((48000, .02801, 0., 29), (48000, .02502, 0., 26),
+                                                      (48000, .12002, .018, 121), (96000, .12001, .018, 121)):
             bins = ray.bin_count_for(duration, width)
             self.assertEqual(bins, expected_bins)
             energy = np.zeros((1, 1, bins))
             energy[0, 0, -1] = 2.5e-4
             original = energy.copy()
-            y = ray.synthesize(energy, band, rate, duration, width, np.random.default_rng(13),
-                               normalize=False, taper=False, spatial_version=2)[0]
+            def render(taper):
+                return ray.synthesize(energy, band, rate, duration, width, np.random.default_rng(13),
+                                      origin=origin, normalize=False, taper=taper, spatial_version=2)[0]
+            y = render(False)
             np.testing.assert_array_equal(energy, original)
             self.assertAlmostEqual(float(np.dot(y, y)), 2.5e-4 * float(np.sum(band ** 2)))
-            # Earlier silent bins (before the folded final sampled bin) remain strictly silent.
-            t = np.arange(len(y)) / rate
-            np.testing.assert_array_equal(y[t < (bins - 2) * width], 0.)
+            self.assertGreater(np.count_nonzero(render(True)), 1)
+            start = round((origin + (bins - 2) * width) * rate)
+            np.testing.assert_array_equal(y[:start], 0.)
+
+    def test_spatial_folding_keeps_silent_boundaries_and_separate_arrival_budgets(self):
+        rate, width, bins = 48000, .001, 26
+        # One direction ends in silence. The other has a separate last arrival
+        # across a one-bin gap. Folding must not merge their energy budgets.
+        energy = np.zeros((2, 1, bins))
+        energy[0, 0, -2] = .25
+        energy[1, 0, -3:] = [.5, 0., .75]
+        band = np.ones((1, 1))
+        y = ray.synthesize(energy, band, rate, .02502, width, np.random.default_rng(13),
+                           normalize=False, taper=False)
+        self.assertEqual(y[0, -1], 0.)
+        self.assertAlmostEqual(y[0] @ y[0], .25)
+        split = round((bins - 2) * width * rate)
+        self.assertAlmostEqual(y[1, :split] @ y[1, :split], .5)
+        self.assertAlmostEqual(y[1, split:] @ y[1, split:], .75)
+
+        # A genuinely interior sample retains its own bin with a fractional predelay.
+        energy[0] = 0.
+        energy[0, 0, -1] = .25
+        y = ray.synthesize(energy[:1], band, rate, .025026, width, np.random.default_rng(13),
+                           origin=.75 / rate, normalize=False, taper=False)[0]
+        np.testing.assert_array_equal(y[:-1], 0.)
+        self.assertAlmostEqual(y[-1] ** 2, .25)
 
     def test_scatter_history_reports_only_paths_after_a_scattering_bounce(self):
         for coefficient in (0., 1.):
@@ -438,6 +465,22 @@ class ZonedSurfaces(unittest.TestCase):
         self.compile = SurfaceMap
         self.base = json.loads((ROOT / "tests/fixtures/room/variant-manifests/zoned-room.json").read_text())
         self.model = self.base["surface_model"]
+
+    def test_spatial_versions_keep_their_early_histogram_geometry(self):
+        import spatial_ray_field as spatial
+
+        room = dict(ROOM, early_fade_seconds=[.015, .021], late_predelay_seconds=.015, reference_distance=2.1)
+        late = definition(rays=6000, duration_seconds=.1, histogram_seconds=.0007, min_hits_per_bin=1)
+        for version, bins in ((1, 31), (2, 30)):
+            with patch.object(spatial.ray, "synthesize", wraps=spatial.ray.synthesize) as synthesize:
+                spatial.generate(room, late, np.ones((8, 1)), DIRECTIONS[:2], TOOLS, 1, spatial_version=version)
+            early = [call.args[0] for call in synthesize.call_args_list if not call.kwargs["taper"]]
+            self.assertEqual(len(early), len(SOURCES))
+            for histogram in early:
+                self.assertEqual(histogram.shape[-1], bins)
+                self.assertGreater(histogram[:, :, 29].sum(), 0.)
+                if version == 1:
+                    np.testing.assert_array_equal(histogram[:, :, 30], 0.)
 
     def test_wall_variant_stages_the_calibration_fir_with_the_room_assets(self):
         stage = runpy.run_path(str(TOOLS / "check-surface-treatments.py"))["stage_wall_variant"]
