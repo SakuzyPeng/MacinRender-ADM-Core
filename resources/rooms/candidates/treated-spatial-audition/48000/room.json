@@ -233,14 +233,15 @@
           0.017691957350028438
         ]
       },
-      "positions_sha256": "cf7558beb6dbe56867c0a335b187db92a43d1fce9932599d56c4a5c330b693b0"
+      "positions_sha256": "cf7558beb6dbe56867c0a335b187db92a43d1fce9932599d56c4a5c330b693b0",
+      "spatial_field_version": 1
     },
     "spatial_ray_tool_sha256": "535dbb509b30b04bdf93b876fe24db35523a8b5312b739bda9c6cad0100392db",
     "late_postprocess": {
       "source": "372dc372e71bba02f23406faac9f259f22145c1b0cee391f583b792464888413",
       "neutral": "d8e1bea94c5874dfd4bb24457e91eb6b48391ca2272d03f2440ced8ebbdc1f52",
       "settings": "5a9a262a24cab2a25837f22a283523944bee64ae2806fd3429f825bde20d7c71",
-      "tool": "ad0f05a169a9975726d2c16f2008145331ccbd8c6115a0cf96c5a74bf797ad19"
+      "tool": "4226dada9ba9e454e14357324344f19339fde245504cfed8f38a633151108728"
     },
     "late_direction_balance": {
       "source_manifest_sha256": "4b6180024323ea51671c183aa037f7c978631bafb0ad50f7c7e2266055ad161e",

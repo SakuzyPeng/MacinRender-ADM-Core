@@ -21,4 +21,4 @@ python3 -B "$candidate/rebuild_voiced.py" --jobs 4 \
   --template-package resources/rooms/reference-7x6x3.2-fullband-96k-v1/room.json --output late-96000.f32
 ```
 
-中间包暂存在输出文件所在目录，程序退出时自动清理。脚本先核对中性 FIR 的 SHA-256，再核对成品 FIR 的 SHA-256 和清单中的 `late_energy`，校验通过后写入新文件。已有同采样率的空间射线包与校准后的中性包时，可用 `--ray-room /path/ray/room.json --neutral-room /path/neutral/room.json` 提供这两份输入。
+中间包暂存在输出文件所在目录，程序退出时自动清理。重建脚本为六位置射线场显式选择 `--spatial-field-version 1`，对应此试听包发布时的分箱定标和尾窗处理。脚本先核对中性 FIR 的 SHA-256，再核对成品 FIR 的 SHA-256 和清单中的 `late_energy`，校验通过后写入新文件。已有同采样率的空间射线包与校准后的中性包时，可用 `--ray-room /path/ray/room.json --neutral-room /path/neutral/room.json` 提供这两份输入。

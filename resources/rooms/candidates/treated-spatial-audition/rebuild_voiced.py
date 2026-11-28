@@ -99,9 +99,9 @@ def rebuild_from_template(template, settings, work, jobs):
         raise ValueError("Expected the original template for this audition package")
     generator = PACKAGE.parents[3] / "scripts/room/generate-room.py"
 
-    def generate(definition, destination):
+    def generate(definition, destination, *options):
         subprocess.run([sys.executable, "-B", generator, "--template-package", template, "--definition", definition,
-                        "--jobs", str(jobs), "--output", destination], check=True, stdout=sys.stderr)
+                        "--jobs", str(jobs), "--output", destination, *options], check=True, stdout=sys.stderr)
         return read_late(destination / "room.json")
 
     spatial_definition = PACKAGE / str(rate) / "definition.json"
@@ -125,7 +125,7 @@ def rebuild_from_template(template, settings, work, jobs):
         raise ValueError("Rebuilt neutral late FIR digest mismatch")
     reference_room["late_energy"] *= energy
 
-    ray = generate(spatial_definition, work / "spatial")
+    ray = generate(spatial_definition, work / "spatial", "--spatial-field-version", "1")
     field, energy = voiced_field(ray, (reference_room, reference), settings)
     if (hashlib.sha256(field).hexdigest() != published["assets"]["late"]["sha256"]
             or not math.isclose(energy, published["late_energy"], rel_tol=1e-12)):

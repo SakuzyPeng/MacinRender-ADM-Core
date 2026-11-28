@@ -111,14 +111,57 @@ def asset(room, root, name):
     return np.frombuffer(payload, dtype=entry['dtype']).reshape(entry['shape'])
 
 
-def matched_decay(response, bands, offset):
+def matched_decay(response, bands, offset, *, include_energy=False):
     """Apply the template's eight full FIRs to either the authored or the measured late component."""
     rows = []
     for band in bands:
         x = signal.fftconvolve(response, band, mode='full')[offset:]
-        rows.append({key: fit_decay(x, lo, hi) for key, lo, hi in
-                     [('edt', 0, -10), ('t20', -5, -25), ('t30', -5, -35)]})
+        row = {key: fit_decay(x, lo, hi) for key, lo, hi in
+               [('edt', 0, -10), ('t20', -5, -25), ('t30', -5, -35)]}
+        if include_energy:
+            row['energy'] = float(np.sum(x * x, dtype=np.float64))
+        rows.append(row)
     return rows
+
+
+def propagation_kernel(phases, fraction):
+    position = min(1., max(0., fraction)) * (len(phases) - 1)
+    index = min(int(position), len(phases) - 2)
+    return phases[index] + np.float32(position - index) * (phases[index + 1] - phases[index])
+
+
+def spatial_late_reference(room, metadata, anchor_responses, phases, late_start):
+    """Pressure interpolation at the actual (possibly constrained) native measurement position."""
+    delta = np.asarray(room['field_anchors_metres']) - metadata['position']
+    squared = np.einsum('ij,ij->i', delta, delta)
+    exact = np.flatnonzero(squared < 1e-16)
+    if exact.size:
+        weights = np.zeros_like(squared)
+        weights[exact[0]] = 1.
+    else:
+        weights = 1. / squared
+        weights /= weights.sum()
+    arrival = metadata['distance_m'] / room['speed_of_sound'] * room['sample_rate']
+    integer = int(np.floor(arrival))
+    kernel = propagation_kernel(phases, float(np.float32(arrival - integer)))
+    kernel = kernel / kernel.sum()
+    # The bank already includes the predelay. Apply the propagation FIR at the
+    # direct arrival, then trim the same leading frames from both responses.
+    start = integer + room['alignment_guard_samples'] + room['band_filter_offset'] + metadata['receiver_guard_frames']
+    pressure = weights @ anchor_responses
+    return weights, signal.fftconvolve(pressure, kernel)[late_start - start:]
+
+
+def decay_differences(results, shared_reference):
+    pairs = [(native, authored) for point in results for native, authored in
+             zip(point['late_octaves'], point.get('authored_late_octaves', shared_reference))]
+    errors = {}
+    for method in ('edt', 't20', 't30'):
+        deltas = [abs(n[method]['rt60_seconds'] - a[method]['rt60_seconds']) for n, a in pairs
+                  if n[method] is not None and a[method] is not None]
+        errors[method] = dict(valid_pairs=len(deltas), max_seconds=max(deltas, default=None),
+                              unmatched_fits=sum((n[method] is None) != (a[method] is None) for n, a in pairs))
+    return errors
 
 
 def early_metrics(metadata, room, root):
@@ -130,10 +173,7 @@ def early_metrics(metadata, room, root):
         material = np.zeros(bands.shape[1])
         for gain, band in zip(row['band_gains'], bands):
             material += band * float(np.float32(gain))
-        position = min(1., max(0., row['fraction'])) * 1024
-        low = min(int(position), 1023)
-        alpha = np.float32(position - low)
-        kernel = phases[low] + (phases[low+1] - phases[low]) * alpha
+        kernel = propagation_kernel(phases, row['fraction'])
         return (np.fft.rfft(material.astype(np.float32), 8192)
                 * np.fft.rfft(kernel, 8192) * float(np.float32(row['gain'])))[selected]
     direct = np.maximum(np.abs(transfer(metadata['direct_analysis'])), 1e-30)
@@ -181,15 +221,20 @@ def main():
     high = len(RT_BANDS)
     high_decay_bands = (FR_BANDS[1 + high:], FR_CENTERS[1 + high:], filters[high:], floor[high:])
     results = []
-    ray = room.get('generation', {}).get('ray_energy')
+    spatial = room['kind'] == 'hybrid-shoebox-spatial-v1'
+    ray = room.get('generation', {}).get('spatial_ray_energy' if spatial else 'ray_energy')
     late_reference = None
-    if ray:
+    if spatial or ray:
         bands = asset(room, args.room.parent, 'bands')
         field = asset(room, args.room.parent, 'late')
         eq = asset(room, args.room.parent, 'eq')
-        world = field.sum(axis=0, dtype=np.float64)
-        equalized = signal.fftconvolve(world, eq)
-        late_reference = matched_decay(equalized, bands, room['band_filter_offset'])
+        world = field.sum(axis=-2, dtype=np.float64)
+        if spatial:
+            phases = asset(room, args.room.parent, 'propagation_phases')
+            anchor_responses = signal.fftconvolve(world, eq[None, :], axes=-1)
+            anchor_responses *= np.sqrt(room['late_energy'] / field.shape[1])
+        else:
+            late_reference = matched_decay(signal.fftconvolve(world, eq), bands, room['band_filter_offset'])
     with tempfile.TemporaryDirectory(prefix='mradm-omni-') as tmp:
         for point in definition['positions']:
             output = Path(tmp) / 'response.f32'
@@ -248,12 +293,22 @@ def main():
                     'twelfth_octave_levels_db': (narrow + 20 * np.log10(gain)).tolist(),
                     'twelfth_octave_peak_to_valley_db': float(np.ptp(narrow))}
             rows['supplementary_high_decay'] = decay_bands(response, *high_decay_bands)
-            if ray:
+            if spatial or ray:
                 delay = ((metadata['distance_m'] / room['speed_of_sound'] + room['late_predelay_seconds']) * RATE
                          + room['alignment_guard_samples'] + room['band_filter_offset']
                          + metadata['propagation_guard_frames'] + metadata['receiver_guard_frames'])
                 rows['late_origin_frames'] = float(delay)
-                rows['late_octaves'] = matched_decay(channels[int(round(delay)):, 2], bands, room['band_filter_offset'])
+                late_start = round(delay)
+                rows['late_octaves'] = matched_decay(channels[late_start:, 2], bands, room['band_filter_offset'],
+                                                     include_energy=spatial)
+                if spatial:
+                    weights, reference = spatial_late_reference(room, metadata, anchor_responses, phases, late_start)
+                    rows['field_anchor_weights'] = weights.tolist()
+                    expected = matched_decay(reference, bands, room['band_filter_offset'], include_energy=True)
+                    rows['authored_late_octaves'] = expected
+                    rows['late_octave_level_difference_db'] = [
+                        float(10 * np.log10(n['energy'] / a['energy'])) if min(n['energy'], a['energy']) > 0 else None
+                        for n, a in zip(rows['late_octaves'], expected)]
             results.append(rows)
             print(f"{point['label']}: RT={rows['rt_passed']}, early={early:.3f} dB", flush=True)
     # One common reference level for the entire fixed measurement set. The
@@ -291,23 +346,19 @@ def main():
         import ray_energy
         report['late_level_reference'] = ray_energy.late_level_reference(
             ray, room['reference_distance'], RATE, field, eq, room['late_energy'])
+    if spatial:
+        levels = [abs(v) for point in results for v in point['late_octave_level_difference_db'] if v is not None]
+        report['late_comparison'] = dict(
+            method='Interpolate the equalized omni pressure FIRs at the measured position, apply the fractional '
+                   'propagation delay, then compare eight-band energy and decay at the same late onset.',
+            native_vs_authored_level_db=dict(valid_pairs=len(levels), max_abs_db=max(levels, default=None)))
+        report['early_analysis_scope'] = 'Native early PCM includes scattered arrivals. The geometric reflection limit uses specular image sources.'
+    elif ray:
         report['late_comparison'] = dict(authored_octaves=late_reference,
             ray_envelope_seconds={k: ray['late_' + k + '_seconds'] for k in ('edt', 't20', 't30')},
             method='Sum the world FIRs for the omni receiver, apply the common EQ, then use the same eight template filters and Schroeder intervals on that reference and the aligned native late channel.')
-        reference_errors = {}
-        for method in ('edt', 't20', 't30'):
-            deltas = [abs(actual[method]['rt60_seconds'] - expected[method]['rt60_seconds'])
-                      for point in results for actual, expected in zip(point['late_octaves'], late_reference)
-                      if actual[method] is not None and expected[method] is not None]
-            reference_errors[method] = dict(valid_pairs=len(deltas), max_seconds=max(deltas, default=None))
-        report['late_comparison']['native_vs_authored'] = reference_errors
-    spatial = room.get('generation', {}).get('spatial_ray_energy')
-    if spatial:
-        import ray_energy
-        report['late_level_reference'] = ray_energy.late_level_reference(
-            spatial, room['reference_distance'], RATE, asset(room, args.room.parent, 'late'),
-            asset(room, args.room.parent, 'eq'), room['late_energy'])
-        report['early_analysis_scope'] = 'Native early PCM includes scattered arrivals. The geometric reflection limit uses specular image sources.'
+    if spatial or ray:
+        report['late_comparison']['native_vs_authored'] = decay_differences(results, late_reference)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8')
     print(json.dumps({'passed': report['passed'], 'rt_failures': [r['label'] for r in results if not r['rt_passed']],
                       'frequency_failures': [r['label'] for r in results if not r['frequency_passed']],

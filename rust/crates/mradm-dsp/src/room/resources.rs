@@ -65,6 +65,13 @@ pub fn number(value: &Value) -> Result<f64> {
     value.as_f64().filter(|v| v.is_finite()).ok_or_else(invalid)
 }
 
+/// First sample whose timestamp is at or after the declared time. Multiplying
+/// 0.017 by 48000 rounds above 816, while sample 816 / 48000 is exactly 0.017.
+fn first_sample_at_or_after(seconds: f64, rate: f64) -> usize {
+    let frame = (seconds * rate) as usize;
+    frame + usize::from((frame as f64) / rate < seconds)
+}
+
 pub fn integer(value: &Value, maximum: usize) -> Result<usize> {
     value
         .as_u64()
@@ -377,7 +384,7 @@ impl RoomProfile {
             return Err(invalid());
         }
         let early_scatter = if spatial {
-            let onset = (late_predelay * number(&value["sample_rate"])?).ceil() as usize;
+            let onset = first_sample_at_or_after(late_predelay, number(&value["sample_rate"])?);
             if onset > late_taps
                 || late
                     .chunks_exact(late_taps)
@@ -560,5 +567,29 @@ impl HrirData {
                 .unwrap_or(0),
             output_taps,
         })
+    }
+}
+
+#[cfg(test)]
+mod onset_tests {
+    use super::first_sample_at_or_after;
+
+    #[test]
+    fn predelay_includes_the_sample_on_the_boundary_but_never_one_before_it() {
+        for rate in [48000u32, 96000] {
+            assert_eq!(first_sample_at_or_after(0., f64::from(rate)), 0);
+            for ms in 1..100 {
+                let frame = (ms * rate / 1000) as usize;
+                let time = frame as f64 / f64::from(rate);
+                for (seconds, expected) in [
+                    (time.next_down(), frame),
+                    (time, frame),
+                    (time.next_up(), frame + 1),
+                    ((frame as f64 + 0.25) / f64::from(rate), frame + 1),
+                ] {
+                    assert_eq!(first_sample_at_or_after(seconds, f64::from(rate)), expected);
+                }
+            }
+        }
     }
 }

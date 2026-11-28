@@ -509,8 +509,8 @@ def effective_hits(energy, squares):
     return np.divide(energy ** 2, squares, out=np.zeros_like(energy), where=squares > 0)
 
 
-def _seam(energy, hits, minimum):
-    """First sustained sparse run after the reliable peak, or None."""
+def _tail_bounds(energy, hits, minimum):
+    """Return the reliable peak and the first sustained sparse run after it, if any."""
     reliable = hits >= minimum
     established = _runs(reliable)
     if not established.any():
@@ -520,7 +520,7 @@ def _seam(energy, hits, minimum):
     peak = int(np.argmax(np.where(reliable & (np.arange(len(energy)) >= onset), energy, -np.inf)))
     sparse = _runs(~reliable)
     candidates = np.flatnonzero(sparse[peak + 1:]) + peak + 1 if len(sparse) > peak + 1 else np.zeros(0, int)
-    return int(candidates[0]) if len(candidates) else None
+    return peak, int(candidates[0]) if len(candidates) else None
 
 
 def _geometric_sum(rate, count):
@@ -557,13 +557,13 @@ def _enough_hits(energy, square_sum, minimum):
     return square_sum > 0. and energy * energy >= minimum * square_sum
 
 
-def windowed_tail(energy, squares, width, minimum, *, borrow_preceding=False):
+def windowed_tail(energy, squares, width, minimum, *, borrow_preceding=False, spatial_version=2):
     """Return the pooled band envelope, its diagnostics and the start bin of each budget window."""
     count = len(energy)
     occupied = np.flatnonzero(energy)
     if occupied.size == 0:
         return energy.copy(), dict(status="zero"), np.arange(count)
-    seam = _seam(energy, effective_hits(energy, squares), minimum)
+    peak, seam = _tail_bounds(energy, effective_hits(energy, squares), minimum)
     end = int(occupied[-1]) + 1
     if seam is None or seam >= end:
         return energy.copy(), dict(status="measured"), np.arange(count)
@@ -582,15 +582,20 @@ def windowed_tail(energy, squares, width, minimum, *, borrow_preceding=False):
         windows[-1] = [windows[-1][0], last[1], windows[-1][2] + last[2], windows[-1][3] + last[3]]
     result = energy.copy()
     total, square = windows[-1][2:]
-    # A single-source tail can have fewer effective rays than one window.
-    # Extend that window into its measured neighbour before fitting a slope.
+    # Nearby post-peak observations can establish support for a single sparse
+    # window. Its energy budget and the preceding measured bins stay separate.
     if borrow_preceding and len(windows) == 1:
-        while seam > 1 and not _enough_hits(total, square, minimum):
-            seam -= 1
-            total += energy[seam]
-            square += squares[seam]
-        windows[0] = [seam, end, total, square]
+        first = seam
+        limit = 1 if spatial_version == 1 else peak + 1
+        while first > limit and not _enough_hits(total, square, minimum):
+            first -= 1
+            total += energy[first]
+            square += squares[first]
+        if spatial_version == 1:  # Reproduce the measured-window fit used by the published audition FIR.
+            seam = first
+            windows[0] = [seam, end, total, square]
     if not _enough_hits(total, square, minimum):
+        total, square = windows[-1][2:]
         fraction = float(total / energy.sum())
         hits = float(total ** 2 / square) if square > 0. else 0.
         if fraction > NEGLIGIBLE_TAIL_FRACTION:
@@ -642,7 +647,7 @@ def distribute_directions(energy, squares, hits, shape, starts, minimum, *, sour
             if source_prior and not _runs((hits[d] >= minimum) & (energy[d] > 0)).any():
                 seams[d] = 0
                 continue
-            seam = _seam(energy[d], hits[d], minimum)
+            _, seam = _tail_bounds(energy[d], hits[d], minimum)
             if seam is not None:
                 seams[d] = seam
 
@@ -673,8 +678,28 @@ def distribute_directions(energy, squares, hits, shape, starts, minimum, *, sour
     return finished, seams, smoothed
 
 
+def _add_physical_band(output, filtered, energy, samples, centres, edges, width, filter_power):
+    """Set the physical energy of each uninterrupted arrival interval before the final taper."""
+    if filter_power == 0.:
+        return
+    changes = np.flatnonzero(np.diff(energy > 0., prepend=False, append=False))
+    for first, stop in changes.reshape(-1, 2):
+        times = centres[first:stop]
+        levels = np.sqrt(energy[first:stop] / width)
+        if first:
+            times, levels = np.r_[first * width, times], np.r_[0., levels]
+        if stop < len(energy):
+            times, levels = np.r_[times, stop * width], np.r_[levels, 0.]
+        interval = slice(edges[first], edges[stop])
+        carrier = filtered[interval] * np.interp(samples[interval], times, levels)
+        measured = np.dot(carrier, carrier)
+        if measured == 0.:
+            raise RayEnergyError("Nonzero arrival energy has no sampled carrier support")
+        output[interval] += carrier * np.sqrt(energy[first:stop].sum() * filter_power / measured)
+
+
 def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=None, *,
-               origin=0., normalize=True, taper=True):
+               origin=0., normalize=True, taper=True, spatial_version=2):
     """Seeded band noise under each (direction, band) envelope; one common energy calibration.
 
     The template bands sum to a delta, so filtered unit noise keeps each band's share of a flat
@@ -686,13 +711,18 @@ def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=
     samples = np.arange(frames, dtype=np.float64) / sample_rate - origin
     centres = (np.arange(bins) + 0.5) * width
     field = np.zeros((directions, frames), dtype=np.float64)
+    onset = int(np.searchsorted(samples, 0.))
+    fade_frames = min(sample_rate // 200, frames)
+    if taper:
+        fade = np.linspace(1., 0., fade_frames)
     if not normalize:
-        active = samples >= 0.
-        index = np.minimum((samples[active] / width).astype(int), bins - 1)
-        taper_window = np.ones(frames)
-        if taper:
-            fade = min(sample_rate // 200, frames)
-            taper_window[-fade:] = np.linspace(1., 0., fade)
+        if spatial_version == 1:
+            index = np.minimum((samples[onset:] / width).astype(int), bins - 1)
+        elif spatial_version == 2:
+            edges = np.searchsorted(samples, np.arange(bins + 1) * width)
+            edges[-1] = frames
+        else:
+            raise RayEnergyError("Unsupported spatial field synthesis version")
     for channel in range(directions):
         for band in range(band_count):
             length = frames + bands.shape[1] - 1
@@ -707,25 +737,28 @@ def synthesize(energy, bands, sample_rate, duration, width, rng, ultrasonic_rng=
                 high[1::2] *= -1.
                 noise = np.pad((low + high) / np.sqrt(2.), (1, max(0, length - len(low) - 1)))[:length]
             filtered = fftconvolve(noise, bands[band], mode="valid")
+            if not normalize and spatial_version == 2:
+                _add_physical_band(field[channel], filtered, energy[channel, band], samples, centres, edges, width,
+                                   np.dot(bands[band], bands[band]))
+                continue
             envelope = np.interp(samples, centres, np.sqrt(energy[channel, band] / width))
+            carrier = filtered * envelope
             if normalize:
-                field[channel] += filtered * envelope
+                field[channel] += carrier
             else:
-                # Realize each observed time/direction/band energy with the
-                # white-input power of its synthesis filter. Empty bins stay
-                # silent, including the bins preceding an early scattered hit.
-                carrier = (filtered * envelope * taper_window)[active]
+                # Version 1 is retained for byte-exact reproduction of existing spatial packages.
+                if taper:
+                    carrier[-fade_frames:] *= fade
+                carrier = carrier[onset:]
                 measured = np.bincount(index, carrier ** 2, minlength=bins)
                 wanted = energy[channel, band] * np.dot(bands[band], bands[band])
                 scale = np.sqrt(np.divide(wanted, measured, out=np.zeros(bins), where=measured > 0))
-                field[channel, active] += carrier * scale[index]
-    if origin:
-        field[:, samples < 0] = 0.
+                field[channel, onset:] += carrier * scale[index]
+    field[:, :onset] = 0.
+    if taper and (normalize or spatial_version == 2):
+        field[:, -fade_frames:] *= fade
     if not normalize:
         return field
-    if taper:
-        fade_frames = min(sample_rate // 200, frames)
-        field[:, -fade_frames:] *= np.linspace(1., 0., fade_frames, dtype=np.float64)
     mean_energy = np.mean(np.sum(field * field, axis=1))
     if not np.isfinite(mean_energy) or mean_energy <= 0:
         raise RayEnergyError("late field has no finite energy")

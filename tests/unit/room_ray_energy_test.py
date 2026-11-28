@@ -18,6 +18,7 @@ import tempfile
 import unittest
 
 import numpy as np
+from scipy.signal import firwin, welch
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "scripts/room"
@@ -67,6 +68,41 @@ def eyring(alpha):
 
 
 class Physics(unittest.TestCase):
+    def test_spatial_low_band_keeps_its_bandwidth_energy_and_final_fade(self):
+        for rate in (48000, 96000):
+            band = firwin(2 * (rate // 100) + 1, 160, fs=rate)[None, :]
+            energy = np.full((1, 1, 200), 1e-4)
+            def render(taper):
+                return ray.synthesize(energy, band, rate, .2, .001, np.random.default_rng(3),
+                                      normalize=False, taper=taper)[0]
+            untapered, tapered = render(False), render(True)
+            self.assertAlmostEqual(np.dot(untapered, untapered) / (energy.sum() * np.sum(band ** 2)), 1., places=12)
+            fade = rate // 200
+            np.testing.assert_array_equal(tapered[:-fade], untapered[:-fade])
+            np.testing.assert_allclose(tapered[-fade:], untapered[-fade:] * np.linspace(1., 0., fade), atol=0.)
+            hz, power = welch(tapered, fs=rate, nperseg=rate // 10)
+            self.assertLess(10 * np.log10(power[hz > 1000].sum() / power[hz < 250].sum()), -40.)
+            frozen = ray.synthesize(energy, band, rate, .2, .001, np.random.default_rng(3),
+                                    normalize=False, taper=True, spatial_version=1)[0]
+            bins = (np.arange(len(frozen)) / rate / .001).astype(int)
+            np.testing.assert_allclose(np.bincount(bins, frozen ** 2), energy[0, 0] * np.sum(band ** 2), rtol=1e-12)
+
+    def test_spatial_scatter_preserves_silent_bins_and_each_arrival_interval_budget(self):
+        rate, width = 48000, .001
+        energy = np.zeros((1, 1, 25))
+        energy[0, 0, 3:8] = [.1, .3, .7, .2, .05]
+        energy[0, 0, 14:17] = [.3, .5, .8]
+        band = np.array([[.2, .6, .2]])
+        y = ray.synthesize(energy, band, rate, .025, width, np.random.default_rng(11),
+                           origin=.017, normalize=False, taper=False)[0]
+        t = np.arange(len(y)) / rate - .017
+        occupied = np.zeros(len(y), dtype=bool)
+        for first, stop in [(3, 8), (14, 17)]:
+            use = (t >= first * width) & (t < stop * width)
+            occupied |= use
+            self.assertAlmostEqual(np.dot(y[use], y[use]), energy[0, 0, first:stop].sum() * np.sum(band ** 2))
+        np.testing.assert_array_equal(y[~occupied], 0.)
+
     def test_scatter_history_reports_only_paths_after_a_scattering_bounce(self):
         for coefficient in (0., 1.):
             config = ray.validate(definition(rays=5000, duration_seconds=.1,
@@ -243,6 +279,23 @@ class Tail(unittest.TestCase):
         times = (np.arange(600) + 0.5) * self.WIDTH
         slope = np.polyfit(times[300:], 10 * np.log10(result[300:]), 1)[0]
         self.assertAlmostEqual(slope / -120., 1., delta=0.1)
+
+    def test_single_sparse_window_borrows_support_without_changing_reliable_bins(self):
+        energy = np.array([.5, .6, .7, .8, 1., 4., 1., .9, .8, .7, 0., 0., 0., 0., 0., .5])
+        hits = np.r_[np.full(10, 64.), np.ones(6)]
+        shape, info, _ = ray.windowed_tail(energy, self.squares(energy, hits), .001, 32, borrow_preceding=True)
+        self.assertEqual(info["start_seconds"], .010)
+        np.testing.assert_array_equal(shape[:10], energy[:10])
+        self.assertAlmostEqual(shape[10:].sum(), energy[10:].sum())
+        energy[-1] = 1.3  # Only borrowing the measured peak could satisfy the hit threshold.
+        with self.assertRaisesRegex(ray.RayEnergyError, "采样不足"):
+            ray.windowed_tail(energy, self.squares(energy, hits), .001, 32, borrow_preceding=True)
+        # With the peak immediately before the seam, a negligible ray uses the original tail budget.
+        energy[9], energy[-1] = 5., 1.e-8
+        shape, info, _ = ray.windowed_tail(energy, self.squares(energy, hits), .001, 32, borrow_preceding=True)
+        self.assertEqual(info["status"], "tapered")
+        np.testing.assert_array_equal(shape[:10], energy[:10])
+        self.assertAlmostEqual(shape[10:].sum(), 1.e-8, places=20)
 
     def test_long_windows_keep_an_exponential_decay(self):
         # Half an arrival per bin: windows span tens of bins, where placing a window mean at any one

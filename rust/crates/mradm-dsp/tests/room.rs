@@ -153,6 +153,93 @@ fn spatial_lfe_keeps_emissions_on_their_speakers_across_a_mid_block_reassignment
 }
 
 #[test]
+fn speaker_position_query_uses_the_same_binding_as_the_rendered_signal() {
+    use mradm_dsp::room::calibration::{Feed, Speaker, SpeakerLayout};
+    use mradm_dsp::room::loading::polar;
+
+    let base = fixture();
+    let mut profile = (*base.room.profile).clone();
+    profile.calibration = Some(common::spatial_calibration(profile.sample_rate));
+    let room = PreparedRoom::new(Arc::new(profile), base.room.hrir.clone()).unwrap();
+    let set = Arc::new(PreparedSet::new(Arc::new(room)).unwrap());
+    let authored = polar(150., 0., 1.).unwrap();
+    let nominal = polar(135., 0., 1.).unwrap();
+    let speaker = Speaker {
+        feed: Feed {
+            layout: SpeakerLayout::SevenOneFour,
+            channel: 4,
+        },
+        nominal,
+        source_nominal: Some(authored),
+    };
+    let session = |position, speaker| {
+        let mut s = Session::new(set.clone(), 0., true, false).unwrap();
+        s.configure(&[RoomDescription {
+            id: 1,
+            role: 1,
+            position,
+            speaker,
+            ..Default::default()
+        }])
+        .unwrap();
+        s
+    };
+    let nominal_point = session(nominal, None).source_position(1).unwrap().point;
+    let mut pcm = [0.; 1024];
+    pcm[0] = 0.25;
+    for (channel_lock, screen_reference) in [(1, 0), (0, 1)] {
+        let mut bound = session(authored, Some(speaker));
+        let mut raw = session(authored, None);
+        assert_eq!(bound.source_position(1).unwrap().point, nominal_point);
+        assert_ne!(raw.source_position(1).unwrap().point, nominal_point);
+        let state = State {
+            valid: 1 | 2 | 4 | 64 | 128,
+            active: 1,
+            gain: 1.,
+            position: authored,
+            channel_lock,
+            screen_reference,
+            ..Default::default()
+        };
+        let command = RoomCommand {
+            changed: state.valid,
+            state,
+            ..Default::default()
+        };
+        let mut a = [0.; 2048];
+        let mut b = [0.; 2048];
+        for (s, out) in [(&mut bound, &mut a), (&mut raw, &mut b)] {
+            s.process(
+                pcm.len(),
+                [Some(pcm.as_slice())].into_iter(),
+                &[command],
+                &[],
+                out,
+            )
+            .unwrap();
+        }
+        assert!(a.iter().any(|&x| x != 0.));
+        assert_eq!(a, b);
+        assert_eq!(
+            bound.source_position(1).unwrap().point,
+            raw.source_position(1).unwrap().point
+        );
+        assert_eq!(
+            bound.info().constrained_sources,
+            raw.info().constrained_sources
+        );
+        let clear = RoomCommand {
+            cleared: 64 | 128,
+            ..Default::default()
+        };
+        bound
+            .process(1, [None].into_iter(), &[], &[clear], &mut a)
+            .unwrap();
+        assert_eq!(bound.source_position(1).unwrap().point, nominal_point);
+    }
+}
+
+#[test]
 fn screen_warp_follows_authored_ramps_and_switches_at_the_event_sample() {
     use mradm_dsp::room::screen::{RoomScreenGeometry, RoomScreens};
     let mut session = Session::new(fixture(), 1.5, true, true).unwrap();

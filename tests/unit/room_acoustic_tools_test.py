@@ -28,6 +28,61 @@ fullband = module('room_fullband', 'generate-96k.py')
 
 
 class AcousticTools(unittest.TestCase):
+    def test_spatial_report_matches_each_native_point_to_its_interpolated_late_fir(self):
+        rate, onset = 48000, 816
+        noise = np.random.default_rng(17).normal(size=8192)
+        t = np.arange(len(noise)) / rate
+        banks = np.zeros((2, 2, onset + len(t)), dtype='<f4')
+        banks[0, :, onset:] = noise * np.exp(-t / .018)
+        banks[1, 0, onset:] = -np.roll(noise, 2) * np.exp(-t / .009)
+        phase = np.linspace(0, 1, 1025, dtype='<f4')
+        phases = np.zeros((1025, 81), dtype='<f4')
+        phases[:, 40], phases[:, 41] = 1 - phase, phase
+        eq = np.array([.75, .25])
+        assets = dict(late=banks, eq=eq, propagation_phases=phases, bands=np.arange(1, 9)[:, None] / 8)
+        room = dict(kind='hybrid-shoebox-spatial-v1', dimensions=[7, 6, 3.2], sample_rate=rate,
+                    speed_of_sound=344., late_predelay_seconds=.017, late_energy=.5, band_filter_offset=0,
+                    alignment_guard_samples=40, field_anchors_metres=[[1., 0., 0.], [3., 0., 0.]])
+        cases = [(1., [1., 0.]), (2.5, [.1, .9])]
+        points = [dict(label=str(i), azimuth=i, elevation=0, distance=1, source_gain=1.) for i in range(2)]
+
+        def probe(cmd, **kwargs):
+            x, (a, b) = cases[int(cmd[2])]
+            # Independent native fixture: two directions, sqrt(0.5 / 2) send, quarter-sample propagation.
+            pressure = .5 * (a * (banks[0, 0] + banks[0, 1]) + b * banks[1, 0])
+            late = np.convolve(np.convolve(pressure, eq), [.75, .25])
+            start = 200 + 40 + 40 + 40
+            pcm = np.zeros((start + len(late), 3), '<f4')
+            pcm[start, 0], pcm[start:, 2] = 1., late
+            pcm.tofile(cmd[-1])
+            return json.dumps(dict(position=[x, 0., 0.], distance_m=200.25 / rate * 344,
+                                   receiver_guard_frames=40, propagation_guard_frames=40, early_reflections=[],
+                                   direct_analysis=dict(band_gains=[1] * 8, fraction=.25, gain=1.)))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            room_path, positions, output = [Path(tmp) / f for f in ('room.json', 'points.json', 'report.json')]
+            room_path.write_text(json.dumps(room))
+            positions.write_text(json.dumps(dict(schema='mradm.room-measurements', version=1, positions=points,
+                                                 level_calibration='unit direct')))
+            argv = ['check-acoustics', '--probe', __file__, '--room', str(room_path),
+                    '--positions', str(positions), '--output', str(output)]
+            with patch.object(sys, 'argv', argv), patch.object(acoustics.subprocess, 'check_output', probe), \
+                    patch.object(acoustics, 'asset', side_effect=lambda room, root, name: assets[name]):
+                try:
+                    acoustics.main()
+                except SystemExit as exc:
+                    self.assertEqual(exc.code, 1)  # The synthetic RIR need not meet the listening-room targets.
+            report = json.loads(output.read_bytes())
+        comparisons = report['late_comparison']
+        self.assertEqual(comparisons['native_vs_authored_level_db']['valid_pairs'], 16)
+        self.assertLess(comparisons['native_vs_authored_level_db']['max_abs_db'], 1e-4)
+        self.assertLess(comparisons['native_vs_authored']['t20']['max_seconds'], 1e-5)
+        self.assertEqual(comparisons['native_vs_authored']['t20']['valid_pairs'], 16)
+        for row, (_, weights) in zip(report['positions'], cases):
+            np.testing.assert_allclose(row['field_anchor_weights'], weights)
+            self.assertEqual(len(row['authored_late_octaves']), 8)
+            self.assertEqual(len(row['late_octaves']), 8)
+
     def test_spatial_direction_correction_preserves_pressure_and_energy_at_each_anchor_and_sample(self):
         raw = np.random.default_rng(17).normal(size=(2, 3, 901)).astype("<f4")
         raw[:, :, :60] = 0

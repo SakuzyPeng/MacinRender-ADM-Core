@@ -19,6 +19,7 @@
   百万分之一，生成器会报告余量和有效命中数，可增加 `late.rays` 或加宽 `late.histogram_seconds`。
   自测为 `tests/unit/room_ray_energy_test.py`（ctest `mr_adm_room_ray_energy_tests`）。
 - [分区参考听音室](../../docs/architecture/ROOM_TREATED_REFERENCE.md)使用版本 2 制作定义。早反射和射线晚场共用墙面多边形、材料与安装方向，48/96 kHz 各从本采样率模板生成。
+- 空间房间默认使用 `--spatial-field-version 2`，按连续到达区间校准频带能量，晚场末尾保留 5 ms 淡出。版本 1 用于复现已发布的双耳平衡试听包。`check-acoustics.py` 在每个实测位置输出插值权重、原生与制作 FIR 的八频带衰减和能量差。
 - `mradm room-check room.json --hrir /path/to/hrir.json` 检查版本、形状、有限值、哈希、滤波支持
   并准备 FFT，输出资源身份、尾长和缓冲延迟。缺省 `--hrir` 读取包内默认绑定。
 - `validate-reference.py` 调用 **Release** `room_impulse`，在验证端显式恢复参考测量的距离

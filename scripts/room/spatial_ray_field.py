@@ -31,7 +31,7 @@ def source_band(task):
     return part, early, int(use.sum())
 
 
-def generate(room, late, bands, directions, tool_dir, jobs):
+def generate(room, late, bands, directions, tool_dir, jobs, spatial_version=2):
     config = ray.validate(late, room)
     points = ray.source_positions(config, room, tool_dir)
     positions = np.asarray([p["point"] for p in points])
@@ -78,7 +78,8 @@ def generate(room, late, bands, directions, tool_dir, jobs):
                     sparse_directions.append(0)
                     continue
                 envelope, _, spans = ray.windowed_tail(observed.sum(axis=0), hist.pooled_squares[b],
-                                                        hist.width, config["min_hits_per_bin"], borrow_preceding=True)
+                                                       hist.width, config["min_hits_per_bin"], borrow_preceding=True,
+                                                       spatial_version=spatial_version)
                 late_bins[:, b], seams, _ = ray.distribute_directions(
                     observed, hist.squares[:, b], hits[:, b], envelope, spans, config["min_hits_per_bin"],
                     source_prior=True)
@@ -93,7 +94,7 @@ def generate(room, late, bands, directions, tool_dir, jobs):
                 physical = ray.reference_transfer_energy(observed, 1, room["reference_distance"])
                 return ray.synthesize(physical, bands, rate, length, width, seed(0),
                                       ultrasonic_rng=seed(1) if rate == 96000 else None,
-                                      origin=start, normalize=False, taper=(stream == 1))
+                                      origin=start, normalize=False, taper=(stream == 1), spatial_version=spatial_version)
             fields[i] = waveform(late_bins, duration, hist.width, origin, 1)
             early_fields[i] = waveform(early, end, early_width, 0., 2)
             reports.append(dict(label=point["label"], point_metres=point["point"], energy=result,
@@ -109,7 +110,7 @@ def generate(room, late, bands, directions, tool_dir, jobs):
     if not mean > 0:
         raise ValueError("No spatial late energy reached the receiver")
     fields /= np.sqrt(mean)
-    summary = dict(sources=len(points), resolved=ray.resolved(config),
+    summary = dict(sources=len(points), spatial_field_version=spatial_version, resolved=ray.resolved(config),
                    energy={"histogram": np.sum([p["energy"]["histogram"] for p in reports], axis=0).tolist()},
                    positions_sha256=ray.positions_sha256(points))
     return fields, early_fields, positions.tolist(), summary, reports

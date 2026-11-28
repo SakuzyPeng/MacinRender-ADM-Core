@@ -149,6 +149,8 @@ def main():
     parser.add_argument("--definition", type=Path, required=True, help="copy/edit room-template.json")
     parser.add_argument("--output", type=Path, required=True, help="new directory")
     parser.add_argument("--include-hrir", action="store_true", help="copy the default HRIR binding into the new package")
+    parser.add_argument("--spatial-field-version", type=int, choices=(1, 2), default=2,
+                        help="spatial FIR authoring version (1 reproduces the published audition candidate)")
     parser.add_argument("--jobs", type=int, default=1,
                         help="ray-energy-v1 worker processes (1..256); the output does not depend on it")
     args = parser.parse_args()
@@ -216,7 +218,8 @@ def main():
         if spatial:
             import spatial_ray_field
             field, scatter, anchors, ray_summary, points = spatial_ray_field.generate(
-                base, late, arrays["bands"], arrays["late_directions"], Path(__file__).parent, args.jobs)
+                base, late, arrays["bands"], arrays["late_directions"], Path(__file__).parent, args.jobs,
+                args.spatial_field_version)
             base["field_anchors_metres"] = anchors
             ray_report = dict(positions=points)
         else:

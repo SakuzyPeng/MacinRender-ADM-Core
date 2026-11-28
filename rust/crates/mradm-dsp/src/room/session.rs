@@ -2,7 +2,7 @@
 //! 256 frames of processing latency; it makes fragmented input bit-identical.
 use super::{
     BLOCK,
-    calibration::{Calibration, Feed, FeedDelay, SpatialLfe, Trim, same_position},
+    calibration::{Calibration, Feed, FeedDelay, SpatialLfe, Speaker, Trim, same_position},
     control::{self, Control, RoomCommand, RoomDescription, RoomOverride, State},
     geometry::{self, Position, WeightedPosition},
     partition::{Dynamic, Long, LongFilters},
@@ -626,6 +626,25 @@ impl Slot {
         }
         Ok(())
     }
+    fn speaker_for_state(&self, state: &State) -> Option<Speaker> {
+        if !self.automatic {
+            return None;
+        }
+        let speaker = self.description.speaker?;
+        if self.description.role == 2 {
+            return Some(speaker);
+        }
+        let authored = if state.valid & 4 != 0 {
+            state.position
+        } else {
+            self.description.position
+        };
+        (state.channel_lock == 0
+            && state.screen_reference == 0
+            && same_position(speaker.position(authored), speaker.nominal))
+        .then_some(speaker)
+    }
+
     #[inline]
     fn input_with_state(
         &mut self,
@@ -659,26 +678,7 @@ impl Slot {
             self.directions[offset] = self.last_direction;
             self.previous_screens[offset] = self.last_screen;
         }
-        self.feeds[offset] = self
-            .description
-            .speaker
-            .filter(|speaker| {
-                if !self.automatic {
-                    return false;
-                }
-                if self.description.role == 2 {
-                    return true;
-                }
-                let pos = if state.valid & 4 != 0 {
-                    state.position
-                } else {
-                    self.description.position
-                };
-                same_position(speaker.position(pos), speaker.nominal)
-                    && state.channel_lock == 0
-                    && state.screen_reference == 0
-            })
-            .map(|speaker| speaker.feed);
+        self.feeds[offset] = self.speaker_for_state(state).map(|speaker| speaker.feed);
         let gain = if state.active != 0 { state.gain } else { 0. };
         let value = if self.description.role == 2 {
             value * gain
@@ -2269,9 +2269,8 @@ impl Session {
             &room.prepared.room.profile
         };
         let mut fallback = slot.description.position;
-        if self.metres == 0.
-            && state.head_locked == 0
-            && let Some(speaker) = slot.description.speaker
+        if state.head_locked == 0
+            && let Some(speaker) = slot.speaker_for_state(&state)
             && profile
                 .calibration
                 .as_ref()
