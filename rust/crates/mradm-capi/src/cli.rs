@@ -236,8 +236,9 @@ impl Service for Engine {
         })
     }
 
-    fn load_room(&self, manifest: &[u8]) -> Result<RoomPackage, Vec<u8>> {
-        match RoomProfileHandle::load(manifest) {
+    fn load_room(&self, manifest: &[u8], late_db: f64) -> Result<RoomPackage, Vec<u8>> {
+        match RoomProfileHandle::load(manifest).and_then(|profile| profile.with_late_level(late_db))
+        {
             Ok(profile) => Ok(RoomPackage(Box::into_raw(profile))),
             Err(error) => Err(mradm_ffi::api::room::error_code(&error)
                 .1
@@ -330,6 +331,7 @@ impl Service for Engine {
             profile: room.0,
             hrir,
             metres: 0.0,
+            trimmed: None,
         };
         unsafe { inspect(&config, quality as i32) }.map_err(message)
     }
@@ -372,7 +374,10 @@ mod tests {
 
     #[test]
     fn missing_room_packages_report_the_loader_message() {
-        let error = Engine.load_room(b"/nonexistent/room.json").err().unwrap();
+        let error = Engine
+            .load_room(b"/nonexistent/room.json", 0.0)
+            .err()
+            .unwrap();
         assert!(!error.is_empty());
     }
 }

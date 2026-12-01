@@ -163,6 +163,7 @@ fn build_fixture(quality: Quality, collection: bool, rate: u32) -> Arc<PreparedS
         early_fade: [0.015, 0.025],
         late_predelay: 0.018,
         late_energy: 0.25,
+        late_level_db: 0.,
         alignment_guard: 40,
         band_offset: 0,
         band_taps: 1,

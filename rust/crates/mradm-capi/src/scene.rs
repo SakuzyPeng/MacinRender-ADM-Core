@@ -591,6 +591,8 @@ struct RoomRequest {
     hrir: Vec<u8>,
     metres: f64,
     quality: u32,
+    /// Keeps a late-trimmed `profile` alive (`room::Config::trimmed`).
+    _trimmed: Option<Box<mradm_ffi::api::room::RoomProfileHandle>>,
 }
 
 /// `to_scene_renderer_config` up to the SOFA path, kept as the caller's bytes
@@ -975,6 +977,7 @@ unsafe fn create(
             hrir: concat(&[config.hrir])?,
             metres: config.metres,
             quality: quality as u32,
+            _trimmed: config.trimmed,
         });
     }
     let (frame, plane, entry, update) = SIZES;

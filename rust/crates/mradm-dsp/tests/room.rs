@@ -1969,3 +1969,64 @@ fn finite_preroll_reproduces_a_continuously_moving_source() {
         );
     }
 }
+
+#[test]
+fn late_level_trims_only_the_late_energy_and_zero_keeps_the_profile() {
+    let base = fixture();
+    let profile = &*base.room.profile;
+    let same = profile.with_late_level(0.).unwrap();
+    assert_eq!(same.late_energy.to_bits(), profile.late_energy.to_bits());
+    assert_eq!(same.late_level_db.to_bits(), 0f64.to_bits());
+    assert!(same.same_acoustics(profile));
+    let quieter = profile.with_late_level(-6.).unwrap();
+    assert_eq!(quieter.late_level_db, -6.);
+    assert_eq!(quieter.identity, profile.identity);
+    assert!(!quieter.same_acoustics(profile));
+    let expected = profile.late_energy * 10f64.powf(-0.6);
+    assert!((quieter.late_energy - expected).abs() <= expected * 1e-15);
+    assert_eq!(quieter.early_scatter, profile.early_scatter);
+    assert_eq!(quieter.late, profile.late);
+    for invalid in [f64::NAN, f64::INFINITY, -30.5, 6.5] {
+        assert!(profile.with_late_level(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn a_late_level_change_of_the_same_package_is_a_room_transition() {
+    let a = fixture();
+    let trimmed = |db: f64| {
+        let profile = Arc::new(a.room.profile.with_late_level(db).unwrap());
+        let room = PreparedRoom::with_quality(profile, a.room.hrir.clone(), a.room.quality);
+        Arc::new(PreparedSet::new(Arc::new(room.unwrap())).unwrap())
+    };
+    let mut session = Session::new(a.clone(), 1.5, true, true).unwrap();
+    // The same package at the same trim is applied without a transition.
+    session
+        .queue_room(Box::new(Instance::new(trimmed(0.), 0).unwrap()), 1)
+        .unwrap();
+    assert_eq!(session.info().applied_request, 1);
+    assert_eq!(session.info().phase, 0);
+    // A new trim of the same package must cross-fade instead of being dropped.
+    session
+        .queue_room(Box::new(Instance::new(trimmed(-6.), 0).unwrap()), 2)
+        .unwrap();
+    assert_ne!(session.info().applied_request, 2);
+    let mut output = [0.; BLOCK * 2];
+    for _ in 0..200 {
+        session
+            .process(BLOCK, [].into_iter(), &[], &[], &mut output)
+            .unwrap();
+    }
+    assert_eq!(session.info().applied_request, 2);
+    assert_eq!(session.info().phase, 0);
+    assert_eq!(
+        session
+            .take_retired()
+            .unwrap()
+            .prepared
+            .room
+            .profile
+            .late_level_db,
+        0.
+    );
+}

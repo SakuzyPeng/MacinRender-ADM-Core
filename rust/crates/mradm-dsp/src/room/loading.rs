@@ -68,6 +68,21 @@ pub struct Package {
     pub manifest: Vec<u8>,
 }
 
+impl Package {
+    /// The package with its late field trimmed by `db` (`RoomProfile::with_late_level`). The
+    /// manifest and identity stay the same; zero shares the package.
+    pub fn with_late_level(self: &Arc<Self>, db: f64) -> Result<Arc<Self>> {
+        if db == 0. {
+            return Ok(Arc::clone(self));
+        }
+        Ok(Arc::new(Self {
+            profile: Arc::new(self.profile.with_late_level(db)?),
+            root: self.root.clone(),
+            manifest: self.manifest.clone(),
+        }))
+    }
+}
+
 pub fn load_package(name: &[u8]) -> Result<Package> {
     let path = path(name)?;
     let root = path.parent().unwrap_or(Path::new(".")).to_owned();
@@ -201,7 +216,8 @@ pub(crate) fn hrir_binding_identity(data: &HrirData) -> Result<Option<String>> {
 
 /// The prepared room of `package` at `quality`. `reuse` pins the existing listener HRIR across a
 /// room change. An empty `hrir` with a nonempty `sofa` prepares the SOFA natively; otherwise the
-/// HRIR (by default the package's) loads, and a supplied SOFA must be its source.
+/// HRIR (by default the package's) loads, and a supplied SOFA must be its source. The cache key
+/// includes the profile's late trim (`Package::with_late_level`).
 pub fn prepare(
     package: &Package,
     hrir: &[u8],
@@ -238,7 +254,7 @@ pub fn prepare(
     }
     let (length, _, _) = PreparedRoom::required_fft(profile, &data)?;
     type Cache = std::collections::BTreeMap<
-        (String, String, Option<String>, usize, Quality),
+        (String, u64, String, Option<String>, usize, Quality),
         std::sync::Weak<PreparedSet>,
     >;
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
@@ -246,6 +262,7 @@ pub fn prepare(
     // and file sessions without keeping inactive rooms alive or touching DSP locks.
     let key = (
         profile.identity.clone(),
+        profile.late_level_db.to_bits(),
         data.identity.clone(),
         hrir_binding_identity(&data)?,
         length,

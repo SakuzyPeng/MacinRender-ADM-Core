@@ -86,6 +86,15 @@ impl RoomProfileHandle {
         Arc::clone(&self.package)
     }
 
+    /// A handle on the package with its late field trimmed by `db` dB (`Package::with_late_level`);
+    /// zero shares the loaded package. The manifest JSON is the package's.
+    pub fn with_late_level(&self, db: f64) -> Result<Box<Self>> {
+        Ok(Box::new(Self {
+            package: self.package.with_late_level(db)?,
+            json: self.json.clone(),
+        }))
+    }
+
     /// A second handle on the same loaded package (destroyed with `mradm_room_profile_destroy`);
     /// `None` when out of memory.
     pub fn share(&self) -> Option<*mut RoomProfileHandle> {
@@ -158,6 +167,7 @@ pub(crate) fn description(
         "room_manifest_version": if room.profile.calibration.is_some() { 2 } else { 1 },
         "kind":room.profile.kind(),
         "id":room.profile.id,"name":room.profile.name,"room_hash":room.profile.identity,
+        "late_level_db":room.profile.late_level_db,
         "quality":room.quality.name(),"processing_policy":room.quality.policy(),
         "reflection_update_frames":room.quality.reflection_frames_at(room.profile.sample_rate),
         "reflection_pose_limit_degrees":room.quality.reflection_pose_degrees(),

@@ -219,7 +219,11 @@ pub struct RoomProfile {
     pub calibration: Option<super::calibration::Calibration>,
     pub early_fade: [f64; 2],
     pub late_predelay: f64,
+    /// Late-field energy after `late_level_db`; the manifest value when the trim is zero.
     pub late_energy: f64,
+    /// Listener trim of the late field, in dB, chosen at preparation (`with_late_level`).
+    /// Zero for a parsed package. Part of the room's acoustic identity.
+    pub late_level_db: f64,
     pub alignment_guard: usize,
     pub band_offset: usize,
     pub band_taps: usize,
@@ -235,7 +239,29 @@ pub struct RoomProfile {
     pub propagation_phases: Vec<f32>,
 }
 
+/// Accepted late-field trim, in dB, relative to the package's `late_energy`.
+pub const LATE_LEVEL_DB_RANGE: std::ops::RangeInclusive<f64> = -30.0..=6.0;
+
 impl RoomProfile {
+    /// The profile with its late field trimmed by `db` relative to the package. In spatial rooms
+    /// only the late field scales; early scatter keeps its direct-sound scale. A zero trim returns
+    /// the profile unchanged, so existing preparations stay bit-identical.
+    pub fn with_late_level(&self, db: f64) -> Result<Self> {
+        if !db.is_finite() || !LATE_LEVEL_DB_RANGE.contains(&db) {
+            return Err(Error::InvalidArgument("Invalid room late level"));
+        }
+        let mut profile = self.clone();
+        if db != 0. {
+            profile.late_energy = self.late_energy * libm::pow(10., db / 10.);
+            profile.late_level_db = db;
+        }
+        Ok(profile)
+    }
+    /// The same package prepared with the same late trim: a room switch between them is a no-op.
+    pub fn same_acoustics(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.late_level_db.to_bits() == other.late_level_db.to_bits()
+    }
     pub fn kind(&self) -> &'static str {
         if !self.field_anchors.is_empty() {
             "hybrid-shoebox-spatial-v1"
@@ -456,6 +482,7 @@ impl RoomProfile {
             early_fade,
             late_predelay,
             late_energy,
+            late_level_db: 0.,
             alignment_guard: integer(&value["alignment_guard_samples"], 256)?,
             band_offset,
             band_taps,

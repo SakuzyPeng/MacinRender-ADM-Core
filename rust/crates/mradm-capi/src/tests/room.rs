@@ -89,6 +89,7 @@ impl Room {
             room: self.room,
             hrir_manifest: hrir.map_or(ptr::null(), |h| h.as_ptr()),
             metres_per_unit: 1.5,
+            late_level_db: 0.0,
         }
     }
 
@@ -451,4 +452,212 @@ fn room_scene_sessions_render_with_a_sofa_and_reject_a_conflict() {
         OK
     );
     assert!(stream.is_null());
+}
+
+/// The v1.51 late level trims the prepared room without changing its identity, is read only
+/// when `struct_size` covers it, and a Scene session switches between levels of one package.
+#[test]
+fn late_levels_trim_the_room_and_switch_within_a_package() {
+    let dir = Dir::new("room-late-level");
+    let root = bundle(&dir);
+    let room = Room::load(&root.join("room.json"));
+    let inspect = |config: &adm_room_config_t| {
+        let mut report = ptr::null_mut();
+        let code = unsafe { adm_room_inspect(room.context.0, config, &mut report) };
+        (code, unsafe { taken(report) }.map(json))
+    };
+    let base = inspect(&room.config(None)).1.unwrap();
+    assert_eq!(number(&base, "late_level_db"), 0.0);
+    let quieter = inspect(&adm_room_config_t {
+        late_level_db: -6.0,
+        ..room.config(None)
+    })
+    .1
+    .unwrap();
+    assert_eq!(number(&quieter, "late_level_db"), -6.0);
+    assert_eq!(string(&quieter, "room_hash"), string(&base, "room_hash"));
+    // A v1.46 caller: the field past its struct_size is never read.
+    let old = inspect(&adm_room_config_t {
+        struct_size: 32,
+        late_level_db: f64::NAN,
+        ..room.config(None)
+    })
+    .1
+    .unwrap();
+    assert_eq!(number(&old, "late_level_db"), 0.0);
+    for invalid in [6.5, -30.5, f64::NAN, f64::INFINITY] {
+        let (code, report) = inspect(&adm_room_config_t {
+            late_level_db: invalid,
+            ..room.config(None)
+        });
+        assert_eq!(code, INVALID_ARGUMENT, "{invalid}");
+        assert!(report.is_none());
+    }
+    assert_eq!(
+        inspect(&adm_room_config_t {
+            struct_size: 31,
+            ..room.config(None)
+        })
+        .0,
+        INVALID_ARGUMENT
+    );
+
+    let mut room = room;
+    let config = scene_config(48000, None);
+    let trimmed = adm_room_config_t {
+        late_level_db: -6.0,
+        ..room.config(None)
+    };
+    let mut stream = ptr::null_mut();
+    unsafe {
+        assert_eq!(
+            adm_create_scene_stream_with_room_ex(
+                room.context.0,
+                &config,
+                &trimmed,
+                ptr::null(),
+                &mut stream
+            ),
+            OK
+        );
+        // The session owns the trimmed package once the caller's handle is gone.
+        room.release();
+        adm_destroy_scene_stream(stream);
+    }
+    let room = Room::load(&root.join("room.json"));
+    let mut stream = ptr::null_mut();
+    unsafe {
+        assert_eq!(
+            adm_create_scene_stream_with_room_ex(
+                room.context.0,
+                &config,
+                &room.config(None),
+                ptr::null(),
+                &mut stream
+            ),
+            OK
+        );
+        // Another level of the same package is a room change, not a no-op: it completes only by
+        // rendering through the cross-fade.
+        let mut request = 0u64;
+        let applied = |stream| {
+            let mut report = ptr::null_mut();
+            assert_eq!(adm_scene_stream_room_status_json(stream, &mut report), OK);
+            number(&json(taken(report).unwrap()), "applied_revision") as u64
+        };
+        assert_eq!(adm_scene_stream_begin_epoch(stream, 1, 0), OK);
+        let mut d: adm_scene_element_descriptor_t = std::mem::zeroed();
+        d.struct_size = size_of::<adm_scene_element_descriptor_t>() as u32;
+        d.element_id = 7;
+        d.has_position = 1;
+        d.position_y = 1.0;
+        assert_eq!(
+            adm_scene_stream_configure_generation(stream, 1, 1, &d, 1),
+            OK
+        );
+        // One second in 1000-frame frames: longer than the cross-fade.
+        let samples: Vec<f32> = (0..1000)
+            .map(|i| ((i * 37 % 193) as f32 - 96.) / 960.)
+            .collect();
+        let mut initial: adm_scene_initial_state_t = std::mem::zeroed();
+        initial.struct_size = size_of::<adm_scene_initial_state_t>() as u32;
+        initial.element_id = 7;
+        initial.state.struct_size = size_of::<adm_scene_object_state_t>() as u32;
+        initial.state.valid_fields = 1 | 2 | 4;
+        initial.state.active = 1;
+        initial.state.linear_gain = 1.0;
+        initial.state.position_y = 1.0;
+        let pull = |stream| {
+            let mut output = [0.0f32; 514];
+            let mut pulled: adm_scene_pull_result_t = std::mem::zeroed();
+            pulled.struct_size = size_of::<adm_scene_pull_result_t>() as u32;
+            assert_eq!(
+                adm_scene_stream_pull(stream, output.as_mut_ptr(), 257, &mut pulled),
+                OK
+            );
+            assert_eq!(pulled.flags & 8, 0, "the room worker failed");
+            pulled
+        };
+        for block in 0..48i64 {
+            let mut plane: adm_scene_pcm_plane_t = std::mem::zeroed();
+            plane.struct_size = size_of::<adm_scene_pcm_plane_t>() as u32;
+            plane.element_id = 7;
+            plane.samples = samples.as_ptr();
+            plane.sample_count = samples.len() as u32;
+            plane.stride = 1;
+            plane.has_signal = 1;
+            let mut frame: adm_scene_frame_t = std::mem::zeroed();
+            frame.struct_size = size_of::<adm_scene_frame_t>() as u32;
+            frame.flags = u32::from(block == 0);
+            frame.epoch_id = 1;
+            frame.generation_id = 1;
+            frame.media_sample_start = block * 1000;
+            frame.duration_samples = samples.len() as u32;
+            frame.pcm_count = 1;
+            frame.pcm = &plane;
+            if block == 0 {
+                frame.initial_state_count = 1;
+                frame.initial_states = &initial;
+            }
+            let mut submitted = -1;
+            for _ in 0..2000 {
+                assert_eq!(
+                    adm_scene_stream_submit_frame(stream, &frame, 1000, &mut submitted),
+                    OK
+                );
+                if submitted == 0 {
+                    break;
+                }
+                pull(stream);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(submitted, 0, "frame {block} was accepted");
+            if block == 0 {
+                // A switch within the epoch; one requested before it would be reset by it.
+                let mut error = ptr::null_mut();
+                assert_eq!(
+                    adm_scene_stream_switch_room(
+                        stream,
+                        &trimmed_for(&room),
+                        &mut request,
+                        &mut error
+                    ),
+                    OK
+                );
+                assert_ne!(request, 0);
+                assert!(error.is_null());
+                assert_ne!(applied(stream), request);
+            }
+        }
+        assert_eq!(adm_scene_stream_signal_end(stream, 1, 48000), OK);
+        let mut ended = false;
+        for _ in 0..20000 {
+            let pulled = pull(stream);
+            ended = pulled.flags & 4 != 0;
+            if ended {
+                break;
+            }
+            if pulled.media_frames == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        assert!(ended);
+        let applied = applied(stream);
+        assert_eq!(applied, request);
+        let mut report = ptr::null_mut();
+        assert_eq!(adm_scene_stream_room_status_json(stream, &mut report), OK);
+        let status = json(taken(report).unwrap());
+        assert!(
+            number(&status, "transition_sample") > 0.0,
+            "the new level cross-faded instead of being dropped as the same room"
+        );
+        adm_destroy_scene_stream(stream);
+    }
+}
+
+fn trimmed_for(room: &Room) -> adm_room_config_t {
+    adm_room_config_t {
+        late_level_db: -6.0,
+        ..room.config(None)
+    }
 }

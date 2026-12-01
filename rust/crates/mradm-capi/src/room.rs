@@ -39,7 +39,12 @@ pub struct adm_room_config_t {
     pub(crate) room: *const adm_room_t,
     pub(crate) hrir_manifest: *const c_char,
     pub(crate) metres_per_unit: f64,
+    /// v1.51; read only when `struct_size` covers it, otherwise 0 dB.
+    pub(crate) late_level_db: f64,
 }
+
+/// The `struct_size` of a v1.46 caller, which ends at `metres_per_unit`.
+const ROOM_CONFIG_V1_46_SIZE: usize = std::mem::offset_of!(adm_room_config_t, late_level_db);
 
 /// `adm_room_quality_t`.
 const EXACT: i32 = 0;
@@ -97,9 +102,13 @@ pub unsafe extern "C" fn adm_room_manifest_json(room: *const adm_room_t) -> *con
 
 /// A validated `adm_room_config_t` (`to_room_config`).
 pub(crate) struct Config<'a> {
+    /// The caller's room handle, or `trimmed` when the late level is not zero.
     pub(crate) profile: *const RoomProfileHandle,
     pub(crate) hrir: &'a [u8],
     pub(crate) metres: f64,
+    /// The package with its late field trimmed; owns what `profile` points to. Moving the box
+    /// keeps the address, so a holder of `profile` keeps it alive by keeping this box.
+    pub(crate) trimmed: Option<Box<RoomProfileHandle>>,
 }
 
 pub(crate) unsafe fn config<'a>(config: *const adm_room_config_t) -> Result<Config<'a>, Failure> {
@@ -107,27 +116,56 @@ pub(crate) unsafe fn config<'a>(config: *const adm_room_config_t) -> Result<Conf
     let Some(header) = (unsafe { config.cast::<u32>().as_ref() }) else {
         return Err(invalid());
     };
-    if (*header as usize) < size_of::<adm_room_config_t>() {
+    let size = *header as usize;
+    if size < ROOM_CONFIG_V1_46_SIZE {
         return Err(invalid());
     }
-    let c = unsafe { &*config };
-    let metres = c.metres_per_unit;
-    let Some(room) = (unsafe { c.room.as_ref() }) else {
+    // SAFETY: the caller's struct covers every field up to `metres_per_unit`; the v1.51 field is
+    // read only when `struct_size` says it is there.
+    let (reserved, room, hrir_manifest, metres) = unsafe {
+        (
+            (*config).reserved,
+            (*config).room,
+            (*config).hrir_manifest,
+            (*config).metres_per_unit,
+        )
+    };
+    let late_db = if size >= size_of::<adm_room_config_t>() {
+        unsafe { (*config).late_level_db }
+    } else {
+        0.0
+    };
+    let Some(room) = (unsafe { room.as_ref() }) else {
         return Err(invalid());
     };
-    if c.reserved != 0 || !metres.is_finite() || (metres != 0.0 && metres < 0.01) || metres > 100.0
+    if reserved != 0
+        || !metres.is_finite()
+        || (metres != 0.0 && metres < 0.01)
+        || metres > 100.0
+        || !mradm_dsp::room::resources::LATE_LEVEL_DB_RANGE.contains(&late_db)
     {
         return Err(invalid());
     }
-    let hrir = if c.hrir_manifest.is_null() {
+    let hrir = if hrir_manifest.is_null() {
         &[][..]
     } else {
-        unsafe { c_str(c.hrir_manifest) }
+        unsafe { c_str(hrir_manifest) }
+    };
+    let trimmed = match unsafe { room.profile.as_ref() } {
+        Some(profile) if late_db != 0.0 => Some(
+            profile
+                .with_late_level(late_db)
+                .map_err(|error| room_failure(&error))?,
+        ),
+        _ => None,
     };
     Ok(Config {
-        profile: room.profile,
+        profile: trimmed
+            .as_deref()
+            .map_or(room.profile.cast_const(), ptr::from_ref),
         hrir,
         metres,
+        trimmed,
     })
 }
 
@@ -279,6 +317,7 @@ mod tests {
             room: &room,
             hrir_manifest: ptr::null(),
             metres_per_unit: 0.0,
+            late_level_db: 0.0,
         };
         let check = |c: &adm_room_config_t| {
             unsafe { config(c) }.map(|c| c.metres).map_err(|e| match e {
@@ -308,6 +347,22 @@ mod tests {
             }),
             Err(1)
         );
+        // v1.46 callers end at metres_per_unit; the v1.51 level must not be read.
+        assert_eq!(
+            check(&adm_room_config_t {
+                struct_size: 32,
+                late_level_db: f64::NAN,
+                ..valid
+            }),
+            Ok(0.0)
+        );
+        for late in [6.5, -30.5, f64::NAN, f64::NEG_INFINITY] {
+            let c = adm_room_config_t {
+                late_level_db: late,
+                ..valid
+            };
+            assert_eq!(check(&c), Err(1), "{late}");
+        }
         assert_eq!(
             check(&adm_room_config_t {
                 reserved: 1,

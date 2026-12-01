@@ -201,12 +201,13 @@
  * v1.44：Scene stream 支持 Triple Balance，采样精确更新；既有 enum/POD/函数布局不变。
  * v1.45：新增 Triple Balance 模式 setter；D mode 为 48 kHz / 9.1.6、22.2 离线相干尺寸模式。
  * v1.50 新增：左右独立 HpTF 文件/内存配置与双耳状态；共同 auto_trim、完整快照和单一 revision。
+ * v1.51 新增：adm_room_config_t.late_level_db（按 struct_size 扩展，旧调用方为 0 dB）。
  */
 
 /* ── Version macros ──────────────────────────────────────────────────────── */
 
 #define ADM_API_VERSION_MAJOR 1
-#define ADM_API_VERSION_MINOR 50
+#define ADM_API_VERSION_MINOR 51
 #define ADM_API_VERSION_PATCH 0
 #define ADM_API_VERSION ((ADM_API_VERSION_MAJOR * 10000) + (ADM_API_VERSION_MINOR * 100) + ADM_API_VERSION_PATCH)
 
@@ -1934,6 +1935,11 @@ typedef struct adm_room_config_t {
     const adm_room_t* room;
     const char* hrir_manifest; /* UTF-8 SOFA, HRIR or collection directory/index; NULL uses SOFA/package default */
     double metres_per_unit;    /* 0: automatic room mapping (default); [0.01, 100]: fixed metres/unit */
+    /* v1.51: late-field level in dB relative to the package's late_energy, [-30, 6]. Read only when
+     * struct_size covers it; older callers (struct_size 32) get 0. Early reflections, the direct
+     * sound and, in spatial rooms, early scatter keep their level. A room switch to the same
+     * package with another level cross-fades like any room change. */
+    double late_level_db;
 } adm_room_config_t;
 
 adm_error_code_t adm_room_load(adm_context_t* context, const char* manifest, adm_room_t** out) ADM_API_NOEXCEPT;

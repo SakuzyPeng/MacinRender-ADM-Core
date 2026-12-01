@@ -2360,13 +2360,20 @@ impl Session {
         self.validate_room(&next, request)?;
         self.note_room_request(request)?;
         if self.phase == 0
-            && next.prepared.room.profile.identity == self.current.prepared.room.profile.identity
+            && next
+                .prepared
+                .room
+                .profile
+                .same_acoustics(&self.current.prepared.room.profile)
         {
             self.applied_request = request;
             return Ok([Some(next), self.pending.take().map(|v| v.1)]);
         }
         if self.incoming.as_ref().is_some_and(|v| {
-            v.prepared.room.profile.identity == next.prepared.room.profile.identity
+            v.prepared
+                .room
+                .profile
+                .same_acoustics(&next.prepared.room.profile)
         }) {
             self.incoming_request = request;
             return Ok([Some(next), self.pending.take().map(|v| v.1)]);
