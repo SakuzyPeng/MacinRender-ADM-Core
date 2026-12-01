@@ -66,5 +66,3 @@ build/release/mradm render -i input.wav -o output.wav --renderer room-binaural \
 ## 分区参考听音室候选
 
 双耳平衡试听版用于离线渲染，按声源位置处理散射与晚场，并为 22.2 的左右低音箱分别提供校准。[使用说明](candidates/treated-spatial-audition/README.md) · [48 kHz 清单](candidates/treated-spatial-audition/48000/room.json) · [96 kHz 清单](candidates/treated-spatial-audition/96000/room.json)
-
-[48 kHz](candidates/treated-reference-v2-48000/room.json) 和 [96 kHz](candidates/treated-reference-v2-96000/room.json) 含 7.1.4、9.1.6、22.2 固定虚拟音箱的原生延时、电平和 LFE 校准。在支持房间清单版本 2 的构建中选择对应的 `room.json` 和个人 HRIR。使用自动坐标映射，`room-check` 的 `speaker_calibration` 列出可用布局；文件输入命中时渲染日志列出所用布局。[制作与验收](../../docs/architecture/ROOM_TREATED_REFERENCE.md)

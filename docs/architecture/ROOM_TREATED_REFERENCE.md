@@ -2,14 +2,16 @@
 
 房间为 7 × 6 × 3.2 m，监听点为 (3.4, 3.0, 1.2) m。制作定义给出原生 48 和 96 kHz 两套候选。侧墙和顶面处理早反射，听位下方的吸声区覆盖上方参考声源的地面反射，后墙一维扩散体的主扩散轴水平。后墙近角设置低频陷阱。中央地面嵌入区按开放格栅下的等效吸声组件建模。低频结果描述频带衰减，单个驻波的峰值与衰减需要独立的模态测量。
 
+仓库只保留按声源位置追踪的[双耳平衡试听版](../../resources/rooms/candidates/treated-spatial-audition/README.md)。共用晚场的 `hybrid-shoebox-v2` 候选包 `treated-reference-v2-48000` / `-96000` 及其制作定义 `scripts/room/treated-reference-v2.json` 已于 2026-12-01 删除，以免与试听版混淆。下文「2026-11-27 候选结果」记录的是该已删除包；需要复现时从提交 `3ce35c9` 取出。
+
 ## 制作与加载
 
-以任一正式采样率模板制作对应房间。试听候选使用独立 ID。
+以任一正式采样率模板制作对应房间。试听候选使用独立 ID。下例使用试听版的制作定义，生成 `hybrid-shoebox-spatial-v1`；版本 2 制作定义不写 `kind` 时生成共用晚场的 `hybrid-shoebox-v2`。
 
 ~~~sh
 python3 -B scripts/room/generate-room.py \
   --template-package resources/rooms/reference-7x6x3.2-corrected-v1/room.json \
-  --definition scripts/room/treated-reference-v2.json --jobs 4 --output /path/candidate-48
+  --definition resources/rooms/candidates/treated-spatial-audition/48000/definition.json --jobs 4 --output /path/candidate-48
 build/release/mradm room-check /path/candidate-48/room.json --hrir /path/personal-collection
 python3 -B scripts/room/check-acoustics.py --probe build/release/mr_adm_room_omni \
   --room /path/candidate-48/room.json --output /path/report-48.json
@@ -41,6 +43,8 @@ CPU 将听者到镜像源的线段与展开房间的网格面求交，折回实�
 
 ### 2026-11-27 候选结果
 
+以下为已删除的 `hybrid-shoebox-v2` 候选包（提交 `3ce35c9`）的结果。
+
 | 采样率 | 原始 T20 检查通过位置 | 校准后全部通过位置 | 校准后最大通道差 | 最强早反射 |
 |---|---:|---:|---:|---:|
 | 48 kHz | 0/28 | 28/28 | 1.870 dB | −16.75 dB |
@@ -52,7 +56,7 @@ macOS arm64 和 Windows x64 的 exact 合成回放共 17 个数值输出逐位�
 
 ## 固定虚拟音箱校准
 
-[48 kHz 房间](../../resources/rooms/candidates/treated-reference-v2-48000/room.json) 和 [96 kHz 房间](../../resources/rooms/candidates/treated-reference-v2-96000/room.json) 携带各自的原生校准数据。选用这两个包并使用自动坐标映射时，离线渲染、文件流式渲染和 Scene 流式渲染共用同一音箱输入级。7.1.4、9.1.6、22.2 的完整全频与 LFE 标签集确定布局，允许任意输入次序以及并存的 Objects。对于已识别的 Core Audio 标称布局，声道馈送到该布局的实测虚拟扬声器。自定义摆位、显式均匀米制比例以及直接按坐标渲染的 Objects 使用各自的传播模型。移动 Scene 扬声器离开校准位置时按其位置传播，返回时恢复校准。
+[试听版 48 kHz 房间](../../resources/rooms/candidates/treated-spatial-audition/48000/room.json) 和 [96 kHz 房间](../../resources/rooms/candidates/treated-spatial-audition/96000/room.json) 携带各自的原生校准数据。选用这两个包并使用自动坐标映射时，离线渲染、文件流式渲染和 Scene 流式渲染共用同一音箱输入级。7.1.4、9.1.6、22.2 的完整全频与 LFE 标签集确定布局，允许任意输入次序以及并存的 Objects。对于已识别的 Core Audio 标称布局，声道馈送到该布局的实测虚拟扬声器。自定义摆位、显式均匀米制比例以及直接按坐标渲染的 Objects 使用各自的传播模型。移动 Scene 扬声器离开校准位置时按其位置传播，返回时恢复校准。
 
 匹配布局的全频声道在世界坐标分支输入端施加整数采样延时和标量增益，再进行房间传播和双耳渲染。`head_locked` 的头部相对干声走独立的传播和 HRIR 路径。锁定或解锁时，两条分支在 10 ms 内交叉淡化，逐箱校准只作用于世界坐标分量。
 
