@@ -1,4 +1,5 @@
 """Independent invariants for room preparation and acoustic measurement tools."""
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -11,10 +12,15 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
+V1_AUDITION = ROOT / "resources/rooms/candidates/reference-v1-audition"
+V1_TEMPLATES = {
+    "48000": ROOT / "resources/rooms/reference-7x6x3.2-corrected-v1/room.json",
+    "96000": ROOT / "resources/rooms/reference-7x6x3.2-fullband-96k-v1/room.json",
+}
 
 
-def module(name, file):
-    spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts/room' / file)
+def module(name, file, directory=ROOT / 'scripts/room'):
+    spec = importlib.util.spec_from_file_location(name, directory / file)
     result = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(result)
     return result
@@ -25,17 +31,23 @@ acoustics = module('room_acoustics', 'check-acoustics.py')
 binaural_balance = module('binaural_balance', 'check-binaural-balance.py')
 direction_mix = module('direction_mix', 'direction_mix.py')
 fullband = module('room_fullband', 'generate-96k.py')
+v1_rebuild = module('v1_rebuild', 'rebuild_late.py', V1_AUDITION)
 
 
-def read_audition_late(folder, entry):
+def materialized_room_asset(folder, entry):
     path = folder / entry["file"]
     size = path.stat().st_size
     if size != entry["bytes"]:
         pointer = [b"version https://git-lfs.github.com/spec/v1", f"oid sha256:{entry['sha256']}".encode(),
                    f"size {entry['bytes']}".encode()]
         if size < 1024 and path.read_bytes().splitlines() == pointer:
-            raise unittest.SkipTest(f"Git LFS audition late FIR not materialized: {path}")
+            raise unittest.SkipTest(f"Git LFS room asset not materialized: {path}")
         raise AssertionError(f"{path}: expected {entry['bytes']} bytes, got {size}")
+    return path
+
+
+def read_audition_late(folder, entry):
+    path = materialized_room_asset(folder, entry)
     return np.fromfile(path, dtype=entry["dtype"]).reshape(entry["shape"])
 
 
@@ -420,19 +432,14 @@ class AcousticTools(unittest.TestCase):
             self.assertAlmostEqual(ref_means['t20'], 0.28, delta=0.01)
             self.assertGreater(abs(tot_means['t20'] - 0.28), 0.03)
 
-    def test_v1_audition_manifests_pin_controls_tools_and_physical_predelay(self):
-        package = ROOT / "resources/rooms/candidates/reference-v1-audition"
-        controls_bytes = (package / "controls.json").read_bytes()
+    def test_v1_audition_manifests_pin_controls_tools_and_nominal_predelay(self):
+        controls_bytes = (V1_AUDITION / "controls.json").read_bytes()
         controls = json.loads(controls_bytes)
         direction_balance = controls["direction_balance"]
         mix_sha = hashlib.sha256((ROOT / "scripts/room/direction_mix.py").read_bytes()).hexdigest()
-        templates = {
-            "48000": ROOT / "resources/rooms/reference-7x6x3.2-corrected-v1/room.json",
-            "96000": ROOT / "resources/rooms/reference-7x6x3.2-fullband-96k-v1/room.json",
-        }
         expected_guards = {"48000": 0, "96000": 532}
-        for rate, template_path in templates.items():
-            room = json.loads((package / rate / "room.json").read_bytes())
+        for rate, template_path in V1_TEMPLATES.items():
+            room = json.loads((V1_AUDITION / rate / "room.json").read_bytes())
             template_bytes = template_path.read_bytes()
             template = json.loads(template_bytes)
             provenance = room["generation"]
@@ -449,12 +456,13 @@ class AcousticTools(unittest.TestCase):
             self.assertEqual(provenance["late_postprocess"]["settings"], hashlib.sha256(controls_bytes).hexdigest())
             self.assertEqual(
                 provenance["late_postprocess"]["tool"],
-                hashlib.sha256((package / "rebuild_late.py").read_bytes()).hexdigest(),
+                hashlib.sha256((V1_AUDITION / "rebuild_late.py").read_bytes()).hexdigest(),
             )
             balance = provenance["late_direction_balance"]
             self.assertEqual(balance["tool_sha256"], mix_sha)
             self.assertEqual(balance["input_late_sha256"], direction_balance["input_late_sha256"][rate])
             self.assertEqual(balance["input_late_sha256"], template["assets"]["late"]["sha256"])
+            self.assertNotEqual(room["assets"]["late"]["sha256"], balance["input_late_sha256"])
             self.assertEqual(room["assets"]["eq"]["shape"], [1])
             self.assertEqual(room["assets"]["eq"]["bytes"], 8)
             calibration = room["speaker_calibration"]
@@ -462,12 +470,51 @@ class AcousticTools(unittest.TestCase):
             self.assertEqual(set(calibration["layouts"].keys()), {"7.1.4", "9.1.6", "22.2"})
             self.assertEqual(set(calibration["spatial_lfe"].keys()), {"LFE1", "LFE2"})
 
+    def test_v1_audition_rebuild_matches_published_late_bytes(self):
+        controls = json.loads((V1_AUDITION / "controls.json").read_bytes())
+        for rate, template_path in V1_TEMPLATES.items():
+            with self.subTest(rate=rate):
+                template_assets = json.loads(template_path.read_bytes())["assets"]
+                for key in ("late", "late_directions"):
+                    materialized_room_asset(template_path.parent, template_assets[key])
+                folder = V1_AUDITION / rate
+                room = json.loads((folder / "room.json").read_bytes())
+                published = read_audition_late(folder, room["assets"]["late"])
+                rebuilt, _ = v1_rebuild.rebuild_from_template(template_path, controls)
+                np.testing.assert_array_equal(published.view(np.uint8), rebuilt.view(np.uint8))
+
+    def test_v1_audition_failed_output_can_be_retried_without_overwriting(self):
+        def short_write(destination):
+            destination.write(b"partial")
+            raise OSError("short write")
+
+        @contextmanager
+        def fail_on_close(path, mode):
+            with open(path, mode) as destination:
+                yield destination
+            raise OSError("close failed")
+
+        partial = Mock()
+        partial.tofile.side_effect = short_write
+        field = np.array([0.25, -0.5], dtype="<f4")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "late.f32"
+            with self.assertRaisesRegex(OSError, "short write"):
+                v1_rebuild.write_new_late(output, partial)
+            self.assertFalse(output.exists())
+            with patch.object(Path, "open", fail_on_close), self.assertRaisesRegex(OSError, "close failed"):
+                v1_rebuild.write_new_late(output, field)
+            self.assertFalse(output.exists())
+            v1_rebuild.write_new_late(output, field)
+            with self.assertRaises(FileExistsError):
+                v1_rebuild.write_new_late(output, partial)
+            self.assertEqual(output.read_bytes(), field.tobytes())
+
     def test_v1_audition_rate_pair_matches_audible_late_transfer_power(self):
-        package = ROOT / "resources/rooms/candidates/reference-v1-audition"
         pink_dir = {}
         pink_omni = {}
         for rate in (48000, 96000):
-            folder = package / str(rate)
+            folder = V1_AUDITION / str(rate)
             room = json.loads((folder / "room.json").read_bytes())
             late = read_audition_late(folder, room["assets"]["late"]).astype(np.float64)
             scaled = late * np.sqrt(room["late_energy"] / late.shape[0])

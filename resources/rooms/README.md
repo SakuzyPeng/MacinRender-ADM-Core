@@ -65,5 +65,5 @@ build/release/mradm render -i input.wav -o output.wav --renderer room-binaural \
 
 ## 试听房间候选
 
-- **平衡参考监听室 v1 试听候选（30 ms / −9 dB）**：派生自正式 v1 预设，采用 30 ms 物理晚场预延迟、−9 dB 晚场电平、平直单位 EQ 与跨采样率正交方向均衡，并提供 7.1.4 / 9.1.6 / 22.2 音箱校准与独立 22.2 左右低音箱。[使用说明](candidates/reference-v1-audition/README.md) · [48 kHz 清单](candidates/reference-v1-audition/48000/room.json) · [96 kHz 清单](candidates/reference-v1-audition/96000/room.json)
+- **平衡参考监听室 v1 试听候选（30 ms / −9 dB）** 派生自正式 v1 预设，采用 30 ms 标称晚场预延迟、−9 dB 晚场发送电平、单位 EQ 与跨采样率正交方向均衡，并提供 7.1.4 / 9.1.6 / 22.2 音箱校准与独立 22.2 左右低音箱。[使用说明](candidates/reference-v1-audition/README.md) · [48 kHz 清单](candidates/reference-v1-audition/48000/room.json) · [96 kHz 清单](candidates/reference-v1-audition/96000/room.json)
 - **分区参考听音室双耳平衡试听版**：用于离线渲染，按声源位置处理散射与晚场，并为 22.2 的左右低音箱分别提供校准。[使用说明](candidates/treated-spatial-audition/README.md) · [48 kHz 清单](candidates/treated-spatial-audition/48000/room.json) · [96 kHz 清单](candidates/treated-spatial-audition/96000/room.json)

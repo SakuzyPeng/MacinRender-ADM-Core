@@ -144,7 +144,7 @@
       "bytes": 332100
     }
   },
-  "validation_scope": "Offline audition candidate derived from official v1 reference with 30 ms physical predelay, -9 dB late level, unity EQ, orthogonal direction balance, and native speaker/spatial-LFE calibration.",
+  "validation_scope": "Offline audition candidate with 30 ms nominal late predelay relative to direct sound, late send gain 9 dB below the official v1 reference, unity EQ, orthogonal direction balance, and native speaker and spatial LFE calibration.",
   "generation": {
     "template_manifest_sha256": "40495a7c441c77d4b430e7b97278a42ee53786707ecb585a91fafe6ce596bdec",
     "requested_late_predelay_seconds": 0.03,
@@ -152,7 +152,7 @@
     "late_gain_db": -9.0,
     "late_postprocess": {
       "settings": "d7e8ac427ec52b3cd27d3ce6fb347ac65f7f400f51392623c5d62c9a710af6ff",
-      "tool": "8e91a9e69f7567e202e1429c18ace16aa5dc1746d9f096f3adddf495e3e31380"
+      "tool": "3d6537da3f52ed2f834d6d2bfd2791d453721cdc572986e0942aae0b5b260c74"
     },
     "late_direction_balance": {
       "input_late_sha256": "5ef3459641797f90a59c31db23c927b24c13a0989a5484281d287d1306674148",

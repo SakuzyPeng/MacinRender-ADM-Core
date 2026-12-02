@@ -43,6 +43,16 @@ def rebuild_from_template(template, settings):
     return balanced, energy
 
 
+def write_new_late(path, field):
+    new_file = path.open("xb")
+    try:
+        with new_file as destination:
+            field.tofile(destination)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--template-package", type=Path, required=True, help="official v1 room.json in the repository")
@@ -53,8 +63,7 @@ def main():
         parser.error(f"Output already exists: {args.output}")
     settings = json.loads(args.settings.read_bytes())
     field, energy = rebuild_from_template(args.template_package, settings)
-    with args.output.open("xb") as destination:
-        field.tofile(destination)
+    write_new_late(args.output, field)
     print(json.dumps(dict(late_energy=energy, sha256=hashlib.sha256(field).hexdigest())))
 
 
