@@ -420,6 +420,68 @@ class AcousticTools(unittest.TestCase):
             self.assertAlmostEqual(ref_means['t20'], 0.28, delta=0.01)
             self.assertGreater(abs(tot_means['t20'] - 0.28), 0.03)
 
+    def test_v1_audition_manifests_pin_controls_tools_and_physical_predelay(self):
+        package = ROOT / "resources/rooms/candidates/reference-v1-audition"
+        controls_bytes = (package / "controls.json").read_bytes()
+        controls = json.loads(controls_bytes)
+        direction_balance = controls["direction_balance"]
+        mix_sha = hashlib.sha256((ROOT / "scripts/room/direction_mix.py").read_bytes()).hexdigest()
+        templates = {
+            "48000": ROOT / "resources/rooms/reference-7x6x3.2-corrected-v1/room.json",
+            "96000": ROOT / "resources/rooms/reference-7x6x3.2-fullband-96k-v1/room.json",
+        }
+        expected_guards = {"48000": 0, "96000": 532}
+        for rate, template_path in templates.items():
+            room = json.loads((package / rate / "room.json").read_bytes())
+            template_bytes = template_path.read_bytes()
+            template = json.loads(template_bytes)
+            provenance = room["generation"]
+            self.assertEqual(provenance["template_manifest_sha256"], hashlib.sha256(template_bytes).hexdigest())
+            self.assertEqual(provenance["common_guard_samples"], expected_guards[rate])
+            self.assertEqual(provenance["requested_late_predelay_seconds"], controls["late_predelay_seconds"])
+            self.assertAlmostEqual(
+                room["late_predelay_seconds"] + provenance["common_guard_samples"] / int(rate),
+                0.03,
+                places=12,
+            )
+            expected_energy = template["late_energy"] * (10.0 ** (controls["late_gain_db"] / 10.0))
+            self.assertAlmostEqual(room["late_energy"], expected_energy, places=12)
+            self.assertEqual(provenance["late_postprocess"]["settings"], hashlib.sha256(controls_bytes).hexdigest())
+            self.assertEqual(
+                provenance["late_postprocess"]["tool"],
+                hashlib.sha256((package / "rebuild_late.py").read_bytes()).hexdigest(),
+            )
+            balance = provenance["late_direction_balance"]
+            self.assertEqual(balance["tool_sha256"], mix_sha)
+            self.assertEqual(balance["input_late_sha256"], direction_balance["input_late_sha256"][rate])
+            self.assertEqual(balance["input_late_sha256"], template["assets"]["late"]["sha256"])
+            self.assertEqual(room["assets"]["eq"]["shape"], [1])
+            self.assertEqual(room["assets"]["eq"]["bytes"], 8)
+            calibration = room["speaker_calibration"]
+            self.assertEqual(calibration["version"], 2)
+            self.assertEqual(set(calibration["layouts"].keys()), {"7.1.4", "9.1.6", "22.2"})
+            self.assertEqual(set(calibration["spatial_lfe"].keys()), {"LFE1", "LFE2"})
+
+    def test_v1_audition_rate_pair_matches_audible_late_transfer_power(self):
+        package = ROOT / "resources/rooms/candidates/reference-v1-audition"
+        pink_dir = {}
+        pink_omni = {}
+        for rate in (48000, 96000):
+            folder = package / str(rate)
+            room = json.loads((folder / "room.json").read_bytes())
+            late = read_audition_late(folder, room["assets"]["late"]).astype(np.float64)
+            scaled = late * np.sqrt(room["late_energy"] / late.shape[0])
+            n = 1 << (max(late.shape[-1], rate) - 1).bit_length()
+            hz = np.fft.rfftfreq(n, 1 / rate)
+            active = (hz >= 20) & (hz <= 20000)
+            weights = 1. / hz[active]
+            power_dir = np.mean(np.abs(np.fft.rfft(scaled, n=n, axis=-1)[:, active]) ** 2, axis=0)
+            power_omni = np.abs(np.fft.rfft(scaled.sum(axis=0), n=n)[active]) ** 2
+            pink_dir[rate] = float(np.average(power_dir, weights=weights))
+            pink_omni[rate] = float(np.average(power_omni, weights=weights))
+        self.assertLess(abs(10 * np.log10(pink_dir[96000] / pink_dir[48000])), 0.05)
+        self.assertLess(abs(10 * np.log10(pink_omni[96000] / pink_omni[48000])), 0.05)
+
 
 if __name__ == '__main__':
     unittest.main()
