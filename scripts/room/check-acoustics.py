@@ -100,6 +100,40 @@ def measure(response, filters, filter_decays, lower, upper):
     return rows
 
 
+def evaluate_decay(response, filters, filter_decays, lower, upper, nominal):
+    """Apply fixed-volume, measured-mean and adjacent-band T20/T30 masks to one response."""
+    decay = measure(response, filters, filter_decays, lower, upper)
+    rt_pass = all(row['passed'] for row in decay)
+    adjacent = []
+    means = {}
+    for method in ['t20', 't30']:
+        rt = [row[method]['rt60_seconds'] if row[method] else None for row in decay]
+        for i in range(1, len(rt)):
+            if rt[i] is None or rt[i-1] is None:
+                adjacent.append({'method': method, 'bands_hz': RT_BANDS[i-1:i+1].tolist(),
+                                 'passed': False, 'reason': 'no usable decay fit'})
+                continue
+            limit = .25 * max(rt[i-1:i+1]) if RT_BANDS[i] < 200 else .05
+            adjacent.append({'method': method, 'bands_hz': RT_BANDS[i-1:i+1].tolist(),
+                             'difference_seconds': abs(rt[i] - rt[i-1]), 'limit_seconds': limit,
+                             'passed': bool(abs(rt[i] - rt[i-1]) < limit)})
+        means[method] = (float(np.mean(np.array(rt)[(RT_BANDS >= 200) & (RT_BANDS <= 4000)]))
+                         if all(t is not None for t in rt) else None)
+    # EBU's mask is also checked around the measured mean, as in the
+    # frozen reference validator. Keep the fixed-volume mask above too.
+    for row in decay:
+        value = row['t20']['rt60_seconds'] if row['t20'] else None
+        low_offset = None if row['lower_seconds'] is None else row['lower_seconds'] - nominal
+        high_offset = row['upper_seconds'] - nominal
+        mean = means['t20']
+        row['ebu_measured_mean_passed'] = bool(value is not None and mean is not None
+            and (low_offset is None or value >= mean + low_offset) and value <= mean + high_offset)
+    rt_passed = bool(rt_pass and all(row['ebu_measured_mean_passed'] for row in decay)
+                     and all(v['passed'] for v in adjacent if v['method'] == 't20')
+                     and means['t20'] is not None and .2 < means['t20'] < .4)
+    return decay, adjacent, means, rt_passed
+
+
 def asset(room, root, name):
     entry = room['assets'][name]
     filename = entry['file']
@@ -248,33 +282,9 @@ def main():
             if not np.isfinite(channels).all():
                 raise ValueError('Nonfinite measurement')
             response = channels.sum(axis=1)
-            decay = measure(response, filters, floor, lower, upper)
-            rt_pass = all(row['passed'] for row in decay)
-            adjacent = []
-            means = {}
-            for method in ['t20', 't30']:
-                rt = [row[method]['rt60_seconds'] if row[method] else None for row in decay]
-                for i in range(1, len(rt)):
-                    if rt[i] is None or rt[i-1] is None:
-                        adjacent.append({'method': method, 'bands_hz': RT_BANDS[i-1:i+1].tolist(),
-                                         'passed': False, 'reason': 'no usable decay fit'})
-                        continue
-                    limit = .25 * max(rt[i-1:i+1]) if RT_BANDS[i] < 200 else .05
-                    adjacent.append({'method': method, 'bands_hz': RT_BANDS[i-1:i+1].tolist(),
-                                     'difference_seconds': abs(rt[i] - rt[i-1]), 'limit_seconds': limit,
-                                     'passed': bool(abs(rt[i] - rt[i-1]) < limit)})
-                means[method] = (float(np.mean(np.array(rt)[(RT_BANDS >= 200) & (RT_BANDS <= 4000)]))
-                                 if all(t is not None for t in rt) else None)
-            # EBU's mask is also checked around the measured mean, as in the
-            # frozen reference validator. Keep the fixed-volume mask above too.
-            for row in decay:
-                value = row['t20']['rt60_seconds'] if row['t20'] else None
-                low_offset = None if row['lower_seconds'] is None else row['lower_seconds'] - nominal
-                high_offset = row['upper_seconds'] - nominal
-                mean = means['t20']
-                row['ebu_measured_mean_passed'] = bool(value is not None and mean is not None
-                    and (low_offset is None or value >= mean + low_offset) and value <= mean + high_offset)
-            rt_pass = rt_pass and all(row['ebu_measured_mean_passed'] for row in decay)
+            decay, adjacent, means, rt_passed = evaluate_decay(response, filters, floor, lower, upper, nominal)
+            reflected_decay, reflected_adjacent, reflected_means, reflected_rt_passed = evaluate_decay(
+                channels[:, 1] + channels[:, 2], filters, floor, lower, upper, nominal)
             early_report = early_metrics(metadata, room, args.room.parent)
             early = max(early_report['maximum_individual_db'], early_report['maximum_coincident_group_db'])
             # Fixed geometric level calibration is specified in the measurement
@@ -285,8 +295,9 @@ def main():
             narrow = band_levels(*spectrum, TWELFTH_CENTERS, TWELFTH_EDGE_RATIO)
             rows = {'label': point['label'], 'position_definition': point, 'native': metadata,
                     'response_sha256': hashlib.sha256(raw).hexdigest(), 'branch_energy': np.sum(channels ** 2, axis=0).tolist(),
-                    'decay': decay, 'adjacent_bands': adjacent, 'mean_rt_seconds': means,
-                    'rt_passed': bool(rt_pass and all(v['passed'] for v in adjacent if v['method'] == 't20') and means['t20'] is not None and .2 < means['t20'] < .4),
+                    'decay': decay, 'adjacent_bands': adjacent, 'mean_rt_seconds': means, 'rt_passed': rt_passed,
+                    'reflected_decay': reflected_decay, 'reflected_adjacent_bands': reflected_adjacent,
+                    'reflected_mean_rt_seconds': reflected_means, 'reflected_rt_passed': reflected_rt_passed,
                     'maximum_early_reflection_db': early, 'early_passed': early <= -10, 'early_analysis': early_report,
                     'uncalibrated_frequency_levels_db': levels.tolist(),
                     'frequency_levels_db': (levels + 20 * np.log10(gain)).tolist(),
@@ -326,6 +337,7 @@ def main():
     spread = np.ptp(curves, axis=0)
     report = {'schema': 'mradm.room-acoustic-validation', 'version': 1,
               'passed': bool(all(r['passed'] for r in results) and np.all(spread <= 2.)),
+              'reflected_rt_passed': bool(all(r['reflected_rt_passed'] for r in results)),
               'resource_integrity': {'passed': True, 'scope': 'Every native invocation loaded and validated the room assets'},
               'nominal_rt_seconds': nominal, 'positions': results, 'frequencies_hz': FR_BANDS.tolist(), 'exact_centres_hz': FR_CENTERS.tolist(),
               'twelfth_octave_centres_hz': TWELFTH_CENTERS.tolist(), 'twelfth_octave_edge_ratio': TWELFTH_EDGE_RATIO,

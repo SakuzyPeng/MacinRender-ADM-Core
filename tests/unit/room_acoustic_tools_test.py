@@ -396,6 +396,30 @@ class AcousticTools(unittest.TestCase):
         self.assertAlmostEqual(lower[-1], .15)
         self.assertAlmostEqual(fr_lower[-1], -6.)
 
+    def test_reflected_decay_recovers_low_level_late_rt_without_direct_ringing_bias(self):
+        rate = 48000
+        with patch.object(acoustics, 'RATE', rate):
+            nominal, lower, upper, _ = acoustics.limits(7.0 * 6.0 * 3.2)
+            filters = [acoustics.signal.butter(4, [f / acoustics.BAND_EDGE_RATIO, f * acoustics.BAND_EDGE_RATIO],
+                                               fs=rate, btype='bandpass', output='sos') for f in acoustics.FR_CENTERS[1:]]
+            unit = np.zeros(rate * 2)
+            unit[0] = 1.
+            floor = [acoustics.fit_decay(acoustics.signal.sosfilt(sos, unit))['rt60_seconds'] for sos in filters]
+            t = np.arange(rate, dtype=np.float64) / rate
+            rts = np.interp(np.log(acoustics.RT_CENTERS), np.log([63., 200.]), [0.45, 0.28])
+            tail = sum(np.cos(2 * np.pi * f * t) * np.exp(-np.log(1000) * t / rt)
+                       for f, rt in zip(acoustics.RT_CENTERS, rts))
+            tail *= np.sqrt(10 ** (-16 / 10) / np.dot(tail, tail))
+            total = np.pad(tail, (1440, 0))
+            reflected = total.copy()
+            total[0] = 1.
+            _, _, tot_means, tot_pass = acoustics.evaluate_decay(total, filters, floor, lower, upper, nominal)
+            _, _, ref_means, ref_pass = acoustics.evaluate_decay(reflected, filters, floor, lower, upper, nominal)
+            self.assertFalse(tot_pass)
+            self.assertTrue(ref_pass)
+            self.assertAlmostEqual(ref_means['t20'], 0.28, delta=0.01)
+            self.assertGreater(abs(tot_means['t20'] - 0.28), 0.03)
+
 
 if __name__ == '__main__':
     unittest.main()
