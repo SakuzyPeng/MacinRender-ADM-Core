@@ -1,7 +1,7 @@
 //! Delay-aligned HRIR interpolation on the original spherical triangles.
 //! The phase table linearly interpolates 1024 fractional intervals; it does not
 //! quantize directions or bulk delays. Full linear-convolution support is kept.
-use super::{resources::HrirData, spectral::PlanarBank};
+use super::{quality::Quality, resources::HrirData, spectral::PlanarBank};
 use crate::{
     Complex32, Error, Result,
     fft::{FftPolicy, RealFft},
@@ -107,6 +107,7 @@ struct Node {
 }
 
 pub struct HrirBank {
+    pub(crate) quality: Quality,
     pub policy: FftPolicy,
     pub data: Arc<HrirData>,
     pub output_taps: usize,
@@ -128,7 +129,7 @@ pub struct HrirBank {
 /// a miss computes the full response. There is no angular quantization.
 pub struct QueryCache {
     identity: String,
-    policy: FftPolicy,
+    quality: Quality,
     fft_length: usize,
     stride: usize,
     keys: Vec<Option<[u64; 4]>>,
@@ -140,7 +141,7 @@ impl QueryCache {
         let count = count.min(32);
         let mut result = Self {
             identity: bank.data.identity.clone(),
-            policy: bank.policy,
+            quality: bank.quality,
             fft_length: bank.fft_length,
             stride: bank.stride() * 4,
             keys: vec![None; count],
@@ -160,7 +161,9 @@ impl QueryCache {
         out: &mut [f32],
     ) -> Result<()> {
         if self.identity != bank.data.identity
-            || self.policy != bank.policy
+            || self.quality != bank.quality
+            || bank.is_reference_only()
+            || out.len() != self.stride
             || self.fft_length != bank.fft_length
             || self.keys.is_empty()
         {
@@ -254,6 +257,36 @@ impl TimeQuery {
     }
 }
 
+/// Collection preparation retains all main layers and, in Light, one short
+/// reference bank. Both share the raw samples. Only one layer is transformed at a time.
+fn collection_preparation_bytes(
+    raw_bytes: usize,
+    directions: usize,
+    faces: usize,
+    rotations: usize,
+    layers: usize,
+    fft_length: usize,
+    short_length: Option<usize>,
+) -> u128 {
+    let resident = |length: usize, layer_count: usize| {
+        let stride = (length / 2 + 1).next_multiple_of(16) as u128;
+        layer_count as u128 * directions as u128 * 2 * stride * 8
+            + (PHASES + 1 + rotations) as u128 * stride * 8
+            + faces as u128 * 256
+            + length as u128 * 8
+    };
+    let bins = fft_length / 2 + 1;
+    let stride = bins.next_multiple_of(16);
+    // Allow temporary complex layer/phase tables and the main FFT workspace.
+    let scratch = directions as u128 * 2 * bins as u128 * 8
+        + (PHASES + 1 + rotations) as u128 * stride as u128 * 8
+        + fft_length as u128 * 24;
+    raw_bytes as u128
+        + resident(fft_length, layers)
+        + scratch
+        + short_length.map_or(0, |length| resident(length, 1))
+}
+
 impl HrirBank {
     /// Copy validated resident spectra into a bounded upload window. No FFT or
     /// resource I/O is repeated by the optional native GPU adapter.
@@ -261,7 +294,7 @@ impl HrirBank {
     pub fn gpu_copy_rows(&self, first: usize, output: &mut [f32]) -> Result<()> {
         let bins = self.fft_length / 2 + 1;
         let rows_per_layer = self.data.directions.len() * 2;
-        let layers = self.data.collection.as_ref().map_or(1, |c| c.layers.len());
+        let layers = self.radial_spectra.len().max(1);
         let count = output.len() / (bins * 2);
         if count == 0
             || !output.len().is_multiple_of(bins * 2)
@@ -319,8 +352,8 @@ impl HrirBank {
         }
         value
     }
-    pub fn effective_output_taps(data: &HrirData, quality: super::quality::Quality) -> usize {
-        if quality != super::quality::Quality::Light {
+    pub fn effective_output_taps(data: &HrirData, quality: Quality) -> usize {
+        if quality != Quality::Light {
             return data.output_taps;
         }
         let scale = (data.sample_rate / super::SAMPLE_RATE).max(1) as usize;
@@ -335,22 +368,72 @@ impl HrirBank {
         if max_taps <= keep {
             return data.output_taps;
         }
-        let (_, high) = data.delay_bounds();
-        let max_delay = libm::ceil(high.max(0.)) as usize;
+        // Windows start at max(row_delay, 0), while alignment shifts a row by
+        // target_delay - row_delay. Negative delays can shift the whole window right.
+        let (low, high) = data.delay_bounds();
+        let max_delay = libm::ceil(high - low.min(0.)) as usize;
         ((data.guard + max_delay + keep + 42).div_ceil(64) * 64).min(data.output_taps)
     }
     pub fn new(data: Arc<HrirData>, fft_length: usize) -> Result<Self> {
-        Self::with_policy(data, fft_length, FftPolicy::Exact)
+        Self::with_quality(data, fft_length, Quality::Exact)
     }
-    pub fn with_quality(
-        data: Arc<HrirData>,
-        fft_length: usize,
-        quality: super::quality::Quality,
-    ) -> Result<Self> {
-        if quality != super::quality::Quality::Light {
-            return Self::with_policy(data, fft_length, quality.fft());
+    /// Prepare full-support HRIRs using the selected FFT backend.
+    pub fn with_policy(data: Arc<HrirData>, fft_length: usize, policy: FftPolicy) -> Result<Self> {
+        let quality = match policy {
+            FftPolicy::Exact => Quality::Exact,
+            FftPolicy::Native => Quality::Realtime,
+        };
+        Self::with_quality(data, fft_length, quality)
+    }
+    pub fn with_quality(data: Arc<HrirData>, fft_length: usize, quality: Quality) -> Result<Self> {
+        let output_taps = Self::effective_output_taps(&data, quality);
+        if fft_length < output_taps || fft_length > 32768 || !fft_length.is_power_of_two() {
+            return Err(Error::InvalidArgument("Invalid room HRIR FFT support"));
         }
-        Self::build_light(data, fft_length, true)
+        let short_length = output_taps.next_power_of_two();
+        let use_short =
+            short_length < fft_length && (data.collection.is_none() || quality == Quality::Light);
+        let (low, high) = data.delay_bounds();
+        let extent = libm::ceil(high - low) as i64 + 1;
+        if let Some(collection) = &data.collection {
+            let raw_bytes: usize = (0..collection.layers.len())
+                .map(|i| {
+                    let layer = data.layer(i);
+                    layer.impulses.len() * 4
+                        + layer.delays.len() * 16
+                        + layer.directions.len() * 24
+                        + layer.faces.len() * 12
+                })
+                .sum();
+            let budget = collection_preparation_bytes(
+                raw_bytes,
+                data.directions.len(),
+                data.faces.len(),
+                (2 * extent + 1) as usize,
+                collection.layers.len(),
+                fft_length,
+                use_short.then_some(short_length),
+            );
+            if budget > super::collection::MAX_BYTES as u128 {
+                return Err(Error::Unsupported("距离 HRTF 准备资源超过 1 GiB 预算"));
+            }
+        }
+        // Finish the reference decoder before allocating the main bank's scratch.
+        let short = if use_short {
+            Some(Arc::new(Self::prepare_bank(
+                data.clone(),
+                short_length,
+                quality,
+                output_taps,
+                extent,
+                false,
+            )?))
+        } else {
+            None
+        };
+        let mut main = Self::prepare_bank(data, fft_length, quality, output_taps, extent, true)?;
+        main.short = short;
+        Ok(main)
     }
     fn write_light_impulse(
         impulse: &[f32],
@@ -360,10 +443,6 @@ impl HrirBank {
         time: &mut [f32],
     ) {
         time.fill(0.);
-        if impulse.len() <= keep {
-            time[..impulse.len()].copy_from_slice(impulse);
-            return;
-        }
         let onset = onset.max(0.);
         let end = (libm::ceil(onset) as usize + keep)
             .min(impulse.len())
@@ -383,79 +462,12 @@ impl HrirBank {
             }
         }
     }
-    fn build_light(data: Arc<HrirData>, fft_length: usize, include_radial: bool) -> Result<Self> {
-        let policy = super::quality::Quality::Light.fft();
-        let output_taps = Self::effective_output_taps(&data, super::quality::Quality::Light);
-        if output_taps == data.output_taps && include_radial && data.collection.is_none() {
-            return Self::with_policy(data, fft_length, policy);
-        }
-        if fft_length < output_taps || fft_length > 32768 || !fft_length.is_power_of_two() {
-            return Err(Error::InvalidArgument("Invalid room HRIR FFT support"));
-        }
-        let rate_scale = (data.sample_rate / super::SAMPLE_RATE).max(1) as usize;
-        let keep = 224 * rate_scale;
-        let fade = 48 * rate_scale;
-        if include_radial && let Some(collection) = &data.collection {
-            let bins = fft_length / 2 + 1;
-            let stride = bins.next_multiple_of(16);
-            let count = data.directions.len();
-            let raw: usize = (0..collection.layers.len())
-                .map(|i| {
-                    let layer = data.layer(i);
-                    layer.impulses.len() * 4
-                        + layer.delays.len() * 16
-                        + layer.directions.len() * 24
-                        + layer.faces.len() * 12
-                })
-                .sum();
-            let (low, high) = data.delay_bounds();
-            let rotations = 2 * (libm::ceil(high - low) as usize + 1) + 1;
-            let budget = raw as u128
-                + (collection.layers.len() as u128 * count as u128 * 2 * stride as u128 * 8)
-                + (count as u128 * 2 * bins as u128 * 8)
-                + ((PHASES + 1 + rotations) as u128 * stride as u128 * 16)
-                + data.faces.len() as u128 * 256
-                + fft_length as u128 * 32;
-            if budget > super::collection::MAX_BYTES as u128 {
-                return Err(Error::Unsupported("距离 HRTF 准备资源超过 1 GiB 预算"));
-            }
-        }
-        if data.faces.len() != 2 * data.directions.len() - 4 {
-            return Err(Error::InvalidArgument(
-                "HRIR mesh is not a closed spherical triangulation",
-            ));
-        }
-        let mut faces = std::collections::BTreeSet::new();
-        let mut edges = std::collections::BTreeMap::<(u32, u32), (usize, i32)>::new();
-        let mut used = vec![false; data.directions.len()];
-        for face in &data.faces {
-            let mut key = *face;
-            key.sort_unstable();
-            if key[0] == key[1] || key[1] == key[2] || !faces.insert(key) {
-                return Err(Error::InvalidArgument("Repeated/degenerate HRIR face"));
-            }
-            let p = face.map(|i| data.directions[i as usize]);
-            let sign = if dot(p[0], crate::geometry::cross(p[1], p[2])) > 0. {
-                1
-            } else {
-                -1
-            };
-            for (a, b) in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
-                used[a as usize] = true;
-                let edge = edges.entry((a.min(b), a.max(b))).or_default();
-                edge.0 += 1;
-                edge.1 += if a < b { sign } else { -sign };
-            }
-        }
-        if used.iter().any(|v| !*v) || edges.values().any(|v| *v != (2, 0)) {
-            return Err(Error::InvalidArgument(
-                "HRIR mesh has a hole or inconsistent spherical faces",
-            ));
-        }
-        let fractions = FractionalBank::normalized_with_policy(fft_length, policy)?
-            .planar
-            .unwrap();
-        let mut fft = RealFft::with_policy(fft_length, policy)?;
+    fn prepare_layer(
+        data: &HrirData,
+        quality: Quality,
+        fft: &mut RealFft,
+        time: &mut [f32],
+    ) -> Result<PlanarBank> {
         let bins = fft.bins();
         let length = data
             .directions
@@ -467,142 +479,38 @@ impl HrirBank {
                 "Prepared room HRIR bank exceeds memory budget",
             ))?;
         let mut spectra = vec![Complex32::default(); length];
-        let mut time = vec![0.; fft_length];
-        for (index, impulse) in data.impulses.chunks_exact(data.taps).enumerate() {
-            let onset = data.delays[index / 2][index % 2];
-            Self::write_light_impulse(impulse, onset, keep, fade, &mut time);
-            fft.forward(&time, &mut spectra[index * bins..(index + 1) * bins])?;
-        }
-        let mut triangles = Vec::with_capacity(data.faces.len());
-        for face in &data.faces {
-            let vertices = face.map(|i| i as usize);
-            let points = vertices.map(|i| data.directions[i]);
-            let inverse = inverse_columns(points[0], points[1], points[2])
-                .ok_or(Error::InvalidArgument("Degenerate room HRIR triangle"))?;
-            let mean = std::array::from_fn(|i| points[0][i] + points[1][i] + points[2][i]);
-            let center = scale(mean, 1. / norm(mean));
-            let minimum = points.iter().map(|v| dot(center, *v)).fold(1., f64::min);
-            if !minimum.is_finite() || minimum <= 0. {
-                return Err(Error::InvalidArgument(
-                    "HRIR triangle is not contained in a hemisphere",
-                ));
-            }
-            let radius = (2. - 2. * minimum).max(0.).sqrt() + 1e-12;
-            triangles.push(Triangle {
-                vertices,
-                inverse,
-                center,
-                low: center.map(|v| v - radius),
-                high: center.map(|v| v + radius),
-            });
-        }
-        if triangles.len() < 4 {
-            return Err(Error::InvalidArgument("Incomplete room HRIR mesh"));
-        }
-        let count = triangles.len();
-        let integer_phases: Vec<_> = (0..fft_length)
-            .map(|index| {
-                let (sin, cos) =
-                    libm::sincos(-2. * std::f64::consts::PI * index as f64 / fft_length as f64);
-                Complex32::new(cos as f32, sin as f32)
-            })
-            .collect();
-        let (minimum, maximum) = data.delay_bounds();
-        let extent = libm::ceil(maximum - minimum) as i64 + 1;
-        let hrir_integer_min = data.guard as i64 - 40 - extent;
-        let rotation_count = (2 * extent + 1) as usize;
-        let rotation_length = rotation_count
-            .checked_mul(bins)
-            .filter(|v| *v <= 1 << 26)
-            .ok_or(Error::InvalidArgument(
-                "Room HRIR phase workspace exceeds budget",
-            ))?;
-        let mut hrir_rotations = vec![Complex32::default(); rotation_length];
-        for (index, row) in hrir_rotations.chunks_exact_mut(bins).enumerate() {
-            let shift = (hrir_integer_min + index as i64).rem_euclid(fft_length as i64) as usize;
-            for (band, value) in row.iter_mut().enumerate() {
-                *value = integer_phases[(band * shift) & (fft_length - 1)];
+        let scale = (data.sample_rate / super::SAMPLE_RATE).max(1) as usize;
+        for (index, (impulse, row)) in data
+            .impulses
+            .chunks_exact(data.taps)
+            .zip(spectra.chunks_exact_mut(bins))
+            .enumerate()
+        {
+            if quality == Quality::Light {
+                Self::write_light_impulse(
+                    impulse,
+                    data.delays[index / 2][index % 2],
+                    224 * scale,
+                    48 * scale,
+                    time,
+                );
+                fft.forward(time, row)?;
+            } else {
+                fft.forward_padded(impulse, row)?;
             }
         }
-        let short_length = output_taps.next_power_of_two();
-        let short = if include_radial && short_length < fft_length {
-            Some(Arc::new(Self::build_light(
-                data.clone(),
-                short_length,
-                false,
-            )?))
-        } else {
-            None
-        };
-        let planar = PlanarBank::new(&spectra, bins);
-        drop(spectra);
-        let spectra = planar;
-        let mut radial_spectra = Vec::new();
-        if include_radial && let Some(collection) = &data.collection {
-            for layer in &collection.layers {
-                let Some(layer) = &layer.data else {
-                    radial_spectra.push(None);
-                    continue;
-                };
-                let mut values = vec![Complex32::default(); length];
-                for (index, impulse) in layer.impulses.chunks_exact(layer.taps).enumerate() {
-                    let onset = layer.delays[index / 2][index % 2];
-                    Self::write_light_impulse(impulse, onset, keep, fade, &mut time);
-                    fft.forward(&time, &mut values[index * bins..(index + 1) * bins])?;
-                }
-                radial_spectra.push(Some(PlanarBank::new(&values, bins)));
-            }
-        }
-        let mut result = Self {
-            policy,
-            output_taps,
-            data,
-            fft_length,
-            fractions,
-            spectra,
-            radial_spectra,
-            triangles,
-            integer_phases,
-            hrir_integer_min,
-            hrir_rotations: PlanarBank::new(&hrir_rotations, bins),
-            order: (0..count).collect(),
-            nodes: Vec::new(),
-            short,
-        };
-        result.build(0, count);
-        Ok(result)
+        Ok(PlanarBank::new(&spectra, bins))
     }
-    pub fn with_policy(data: Arc<HrirData>, fft_length: usize, policy: FftPolicy) -> Result<Self> {
-        if fft_length < data.output_taps || fft_length > 32768 {
-            return Err(Error::InvalidArgument("Invalid room HRIR FFT support"));
-        }
-        if let Some(collection) = &data.collection {
-            let bins = fft_length / 2 + 1;
-            let stride = bins.next_multiple_of(16);
-            let count = data.directions.len();
-            let raw: usize = (0..collection.layers.len())
-                .map(|i| {
-                    let layer = data.layer(i);
-                    layer.impulses.len() * 4
-                        + layer.delays.len() * 16
-                        + layer.directions.len() * 24
-                        + layer.faces.len() * 12
-                })
-                .sum();
-            let (low, high) = data.delay_bounds();
-            let rotations = 2 * (libm::ceil(high - low) as usize + 1) + 1;
-            // All layers are resident; include the largest transient complex
-            // spectrum, shared phase tables and geometry in the preparation cap.
-            let budget = raw as u128
-                + (collection.layers.len() as u128 * count as u128 * 2 * stride as u128 * 8)
-                + (count as u128 * 2 * bins as u128 * 8)
-                + ((PHASES + 1 + rotations) as u128 * stride as u128 * 16)
-                + data.faces.len() as u128 * 256
-                + fft_length as u128 * 32;
-            if budget > super::collection::MAX_BYTES as u128 {
-                return Err(Error::Unsupported("距离 HRTF 准备资源超过 1 GiB 预算"));
-            }
-        }
+
+    fn prepare_bank(
+        data: Arc<HrirData>,
+        fft_length: usize,
+        quality: Quality,
+        output_taps: usize,
+        extent: i64,
+        include_radial: bool,
+    ) -> Result<Self> {
+        let policy = quality.fft();
         if data.faces.len() != 2 * data.directions.len() - 4 {
             return Err(Error::InvalidArgument(
                 "HRIR mesh is not a closed spherical triangulation",
@@ -635,28 +543,13 @@ impl HrirBank {
                 "HRIR mesh has a hole or inconsistent spherical faces",
             ));
         }
-        // Queries consume only the planar rows. Drop the duplicate complex table
-        // after preparation; PlanarBank fingerprints retain its original ordering.
         let fractions = FractionalBank::normalized_with_policy(fft_length, policy)?
             .planar
             .unwrap();
         let mut fft = RealFft::with_policy(fft_length, policy)?;
         let bins = fft.bins();
-        let length = data
-            .directions
-            .len()
-            .checked_mul(2)
-            .and_then(|n| n.checked_mul(bins))
-            .filter(|n| *n <= 1 << 26)
-            .ok_or(Error::InvalidArgument(
-                "Prepared room HRIR bank exceeds memory budget",
-            ))?;
-        let mut spectra = vec![Complex32::default(); length];
         let mut time = vec![0.; fft_length];
-        for (index, impulse) in data.impulses.chunks_exact(data.taps).enumerate() {
-            time[..data.taps].copy_from_slice(impulse);
-            fft.forward(&time, &mut spectra[index * bins..(index + 1) * bins])?;
-        }
+        let spectra = Self::prepare_layer(&data, quality, &mut fft, &mut time)?;
         let mut triangles = Vec::with_capacity(data.faces.len());
         for face in &data.faces {
             let vertices = face.map(|i| i as usize);
@@ -691,8 +584,6 @@ impl HrirBank {
                 Complex32::new(cos as f32, sin as f32)
             })
             .collect();
-        let (minimum, maximum) = data.delay_bounds();
-        let extent = libm::ceil(maximum - minimum) as i64 + 1;
         let hrir_integer_min = data.guard as i64 - 40 - extent;
         let rotation_count = (2 * extent + 1) as usize;
         let rotation_length = rotation_count
@@ -708,37 +599,19 @@ impl HrirBank {
                 *value = integer_phases[(band * shift) & (fft_length - 1)];
             }
         }
-        let short_length = data.output_taps.next_power_of_two();
-        let short = if short_length < fft_length && data.collection.is_none() {
-            Some(Arc::new(Self::with_policy(
-                data.clone(),
-                short_length,
-                policy,
-            )?))
-        } else {
-            None
-        };
-        let planar = PlanarBank::new(&spectra, bins);
-        drop(spectra);
-        let spectra = planar;
         let mut radial_spectra = Vec::new();
-        if let Some(collection) = &data.collection {
+        if include_radial && let Some(collection) = &data.collection {
             for layer in &collection.layers {
-                let Some(layer) = &layer.data else {
-                    radial_spectra.push(None);
-                    continue;
-                };
-                let mut values = vec![Complex32::default(); length];
-                time.fill(0.);
-                for (index, impulse) in layer.impulses.chunks_exact(layer.taps).enumerate() {
-                    time[..layer.taps].copy_from_slice(impulse);
-                    fft.forward(&time, &mut values[index * bins..(index + 1) * bins])?;
-                }
-                radial_spectra.push(Some(PlanarBank::new(&values, bins)));
+                let spectra = layer
+                    .data
+                    .as_ref()
+                    .map(|data| Self::prepare_layer(data, quality, &mut fft, &mut time))
+                    .transpose()?;
+                radial_spectra.push(spectra);
             }
         }
-        let output_taps = data.output_taps;
         let mut result = Self {
+            quality,
             policy,
             output_taps,
             data,
@@ -752,7 +625,7 @@ impl HrirBank {
             hrir_rotations: PlanarBank::new(&hrir_rotations, bins),
             order: (0..count).collect(),
             nodes: Vec::new(),
-            short,
+            short: None,
         };
         result.build(0, count);
         Ok(result)
@@ -915,6 +788,11 @@ impl HrirBank {
         Ok(())
     }
 
+    /// True for a collection's short decoder, which holds only the reference layer.
+    pub fn is_reference_only(&self) -> bool {
+        self.data.collection.is_some() && self.radial_spectra.is_empty()
+    }
+
     /// None selects the fixed reference for late decoding. A finite
     /// distance selects up to six samples using the same angular mesh and guard.
     pub fn query_distance(
@@ -929,6 +807,11 @@ impl HrirBank {
         };
         if !radius.is_finite() || radius < 0. || output.len() != 4 * self.stride() {
             return Err(Error::InvalidArgument("无效的 HRTF 距离或输出缓冲"));
+        }
+        if self.is_reference_only() {
+            return Err(Error::Unsupported(
+                "Reference-only room decoder does not support distance interpolation",
+            ));
         }
         let _profile = super::profile::Guard::new(super::profile::Stage::HrirQuery);
         let (vertices, weights) = self.weights(direction, previous_face)?;
@@ -991,18 +874,22 @@ impl HrirBank {
     pub fn stride(&self) -> usize {
         self.spectra.stride()
     }
-    pub fn storage_bytes(&self) -> usize {
+    fn spectral_bytes(&self) -> usize {
         self.spectra.storage_bytes()
             + self.hrir_rotations.storage_bytes()
             + self.integer_phases.len() * size_of::<Complex32>()
             + self.fractions.storage_bytes()
-            + self.data.impulses.len() * size_of::<f32>()
             + self
                 .radial_spectra
                 .iter()
                 .flatten()
                 .map(PlanarBank::storage_bytes)
                 .sum::<usize>()
+    }
+    pub fn storage_bytes(&self) -> usize {
+        self.spectral_bytes()
+            + self.short.as_ref().map_or(0, |bank| bank.spectral_bytes())
+            + self.data.impulses.len() * size_of::<f32>()
             + self.data.collection.as_ref().map_or(0, |c| {
                 c.layers
                     .iter()
@@ -1015,5 +902,21 @@ impl HrirBank {
     pub fn integer_phase(&self, shift: i64, band: usize) -> Complex32 {
         let shift = shift.rem_euclid(self.fft_length as i64) as usize;
         self.integer_phases[(band * shift) & (self.fft_length - 1)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn collection_budget_includes_the_short_decoder_without_allocating_the_banks() {
+        let directions = 8800;
+        let faces = 2 * directions - 4;
+        let raw_bytes = 9 * (directions * (2 * 480 * 4 + 16 + 24) + faces * 12);
+        let estimate =
+            |short| collection_preparation_bytes(raw_bytes, directions, faces, 7, 9, 1024, short);
+        let limit = super::super::collection::MAX_BYTES as u128;
+        assert!(estimate(None) < limit);
+        assert!(estimate(Some(512)) > limit);
     }
 }

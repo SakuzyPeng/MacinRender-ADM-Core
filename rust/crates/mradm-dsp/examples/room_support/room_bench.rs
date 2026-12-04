@@ -139,7 +139,7 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     if arguments.len() < 2 || arguments.len() > 6 {
         return Err(
-            "usage: room_bench ROOM_JSON [CALLS=384] [FRAMES=256|512] [SOURCES=1|16|32] [SWITCH_PERIOD_CALLS=0] [--trace] [--quality exact|realtime] [--scenario all|static|pose|switch|ramps|distance-ramps] [--hrir SOFA_OR_MANIFEST]".into(),
+            "usage: room_bench ROOM_JSON [CALLS=384] [FRAMES=256|512] [SOURCES=1|16|32] [SWITCH_PERIOD_CALLS=0] [--trace] [--quality exact|realtime|light] [--scenario all|static|pose|switch|ramps|distance-ramps] [--hrir SOFA_OR_MANIFEST]".into(),
         );
     }
     let file = Path::new(&arguments[1]);
@@ -166,8 +166,8 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| root.join(&profile.default_hrir));
     let data = Arc::new(assets::hrir_at_rate(&selected, profile.sample_rate)?);
-    let (length, _, _) = PreparedRoom::required_fft(&profile, &data)?;
-    let bank = Arc::new(HrirBank::with_policy(data, length, quality.fft())?);
+    let (length, _, _) = PreparedRoom::required_fft_for_quality(&profile, &data, quality)?;
+    let bank = Arc::new(HrirBank::with_quality(data, length, quality)?);
     let prepared = Arc::new(PreparedSet::new(Arc::new(PreparedRoom::with_quality(
         profile.clone(),
         bank.clone(),

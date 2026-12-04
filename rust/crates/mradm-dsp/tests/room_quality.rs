@@ -348,6 +348,16 @@ fn quality_is_fixed_and_incompatible_prepared_banks_are_rejected() {
         .is_err()
     );
     assert!(PreparedRoom::new(fast.room.profile.clone(), fast.room.hrir.clone()).is_err());
+    // Both use native FFTs, and the short fixture even has the same FFT size.
+    for (target, bank) in [
+        (&light.room, &fast.room.hrir),
+        (&fast.room, &light.room.hrir),
+    ] {
+        assert!(
+            PreparedRoom::with_quality(target.profile.clone(), bank.clone(), target.quality)
+                .is_err()
+        );
+    }
     let mut session = Session::new(exact, 1.5, true, false).unwrap();
     assert!(
         session
@@ -1080,4 +1090,98 @@ fn light_preserves_mean_anchor_energy_when_late_and_scatter_cancel() {
     let out = first_late_impulse(&room);
     assert!((f64::from(out[1200]).powi(2) - mean_late_energy).abs() < 1e-7);
     assert!((f64::from(out[8]).powi(2) - 0.5 / 3.).abs() < 1e-7);
+}
+
+fn synthetic_hrir(
+    taps: usize,
+    guard: usize,
+    output_taps: usize,
+) -> mradm_dsp::room::resources::HrirData {
+    use mradm_dsp::room::resources::HrirData;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/room/synthetic");
+    let mut data = HrirData::parse(
+        &std::fs::read(root.join("hrir.json")).unwrap(),
+        |name, _| Ok(std::fs::read(root.join(name)).unwrap()),
+    )
+    .unwrap();
+    data.taps = taps;
+    data.guard = guard;
+    data.output_taps = output_taps;
+    data.impulses = vec![0.; data.directions.len() * 2 * taps];
+    data.delays.fill([0.; 2]);
+    data
+}
+
+#[test]
+fn light_hrir_window_is_independent_of_output_padding() {
+    use mradm_dsp::room::hrir::{HrirBank, TimeQuery};
+    for padding in [384, 448] {
+        let mut data = synthetic_hrir(240, 96, padding);
+        for row in data.impulses.chunks_exact_mut(240) {
+            row[0] = 1.;
+            row[200] = 1.;
+            row[239] = 0.5;
+        }
+        let direction = data.directions[0];
+        let bank = Arc::new(HrirBank::with_quality(Arc::new(data), 1024, Quality::Light).unwrap());
+        let mut out = vec![0.; bank.output_taps * 2];
+        TimeQuery::new(bank)
+            .unwrap()
+            .query(direction, &mut { usize::MAX }, &mut out)
+            .unwrap();
+        assert!((out[96] - 1.).abs() < 1e-6);
+        assert!((out[296] - 0.5).abs() < 1e-6);
+        assert!(out[335].abs() < 1e-6);
+    }
+}
+
+#[test]
+fn negative_hrir_delays_keep_the_aligned_window_causal_in_both_ffts() {
+    use mradm_dsp::room::hrir::{HrirBank, TimeQuery};
+    let mut data = synthetic_hrir(512, 240, 1024);
+    let a = data.directions[0];
+    let b = data
+        .directions
+        .iter()
+        .find(|&&b| geometry::dot(a, b).abs() < 1e-8)
+        .unwrap();
+    let direction = std::array::from_fn(|i| 0.25 * a[i] + 0.75 * b[i]);
+    data.delays[0] = [-200.; 2];
+    data.impulses[200] = 1.;
+    let main = Arc::new(HrirBank::with_quality(Arc::new(data), 2048, Quality::Light).unwrap());
+    let decoder = main.short.clone().unwrap();
+    for bank in [main, decoder] {
+        let mut out = vec![0.; bank.output_taps * 2];
+        TimeQuery::new(bank)
+            .unwrap()
+            .query(direction, &mut { usize::MAX }, &mut out)
+            .unwrap();
+        // 200 + 240 guard + 150 alignment. A 512-point transform aliases it to 78.
+        assert!(out[..590].iter().all(|v| v.abs() < 1e-6));
+        assert!((out[590] - 0.125).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn short_collection_decoder_reports_unsupported_distance_queries() {
+    use mradm_dsp::room::hrir::TimeQuery;
+    let base = common::fixture_with_collection(Quality::Light);
+    let decoder = base.room.decoder_hrir.clone();
+    assert!(decoder.is_reference_only());
+    let mut out = vec![0.; decoder.output_taps * 2];
+    let mut query = TimeQuery::new(decoder).unwrap();
+    query
+        .query([1., 0., 0.], &mut { usize::MAX }, &mut out)
+        .unwrap();
+    assert!(out.iter().any(|v| v.abs() > 0.5));
+    assert!(matches!(
+        query.query_distance([1., 0., 0.], Some(0.2), &mut { usize::MAX }, &mut out),
+        Err(mradm_dsp::Error::Unsupported(_))
+    ));
+    TimeQuery::new(base.room.hrir.clone())
+        .unwrap()
+        .query_distance([1., 0., 0.], Some(0.2), &mut { usize::MAX }, &mut out)
+        .unwrap();
+    assert!((out[base.room.hrir.data.guard + 6] - 2.).abs() < 1e-6);
 }

@@ -278,7 +278,7 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let world_only = args.iter().any(|v| v == "--world-only");
     args.retain(|v| v != "--screens" && v != "--dense" && v != "--world-only");
     if args.len() != 3 {
-        return Err("usage: room_replay ROOM_JSON NEW_OUTPUT_DIRECTORY [--hrir SOFA_OR_COLLECTION] [--screens] [--dense] [--world-only] [--quality exact|realtime] [--head-motion standard|slow|fast|wrap]".into());
+        return Err("usage: room_replay ROOM_JSON NEW_OUTPUT_DIRECTORY [--hrir SOFA_OR_COLLECTION] [--screens] [--dense] [--world-only] [--quality exact|realtime|light] [--head-motion standard|slow|fast|wrap]".into());
     }
     let file = Path::new(&args[1]);
     let root = file.parent().ok_or("missing parent")?;
@@ -287,8 +287,8 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let profile = Arc::new(assets::profile(file)?);
     let selected = hrir_path.unwrap_or_else(|| root.join(&profile.default_hrir));
     let hrir = Arc::new(assets::hrir_at_rate(&selected, profile.sample_rate)?);
-    let (length, _, _) = PreparedRoom::required_fft(&profile, &hrir)?;
-    let bank = Arc::new(HrirBank::with_policy(hrir, length, quality.fft())?);
+    let (length, _, _) = PreparedRoom::required_fft_for_quality(&profile, &hrir, quality)?;
+    let bank = Arc::new(HrirBank::with_quality(hrir, length, quality)?);
     let room = Arc::new(PreparedRoom::with_quality(
         profile.clone(),
         bank.clone(),

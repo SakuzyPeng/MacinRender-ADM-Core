@@ -146,9 +146,14 @@ impl PreparedRoom {
         hrir: Arc<HrirBank>,
         quality: Quality,
     ) -> Result<Self> {
-        if hrir.policy != quality.fft() {
+        if hrir.quality != quality || hrir.policy != quality.fft() {
             return Err(Error::InvalidArgument(
                 "Room and HRIR quality policies differ",
+            ));
+        }
+        if hrir.is_reference_only() {
+            return Err(Error::InvalidArgument(
+                "Room direct sound requires all HRIR distance layers",
             ));
         }
         super::validate_sample_rate(profile.sample_rate)?;

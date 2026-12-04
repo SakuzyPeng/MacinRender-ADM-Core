@@ -27,7 +27,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let quality = if let Some(index) = args.iter().position(|v| v == "--quality") {
         let value = args
             .get(index + 1)
-            .ok_or("--quality needs exact or realtime")?
+            .ok_or("--quality needs exact, realtime or light")?
             .parse::<Quality>()?;
         args.drain(index..index + 2);
         value
@@ -36,7 +36,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     if args.len() < 2 {
         return Err(
-            "usage: room_stages ROOM_JSON [ITERATIONS=2000] [--quality exact|realtime]".into(),
+            "usage: room_stages ROOM_JSON [ITERATIONS=2000] [--quality exact|realtime|light]"
+                .into(),
         );
     }
     let count = args
@@ -56,8 +57,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         &fs::read(root.join(&profile.default_hrir))?,
         |n, s| asset(root, n, s),
     )?);
-    let (n, _, _) = PreparedRoom::required_fft(&profile, &data)?;
-    let bank = Arc::new(HrirBank::with_policy(data, n, quality.fft())?);
+    let (n, _, _) = PreparedRoom::required_fft_for_quality(&profile, &data, quality)?;
+    let bank = Arc::new(HrirBank::with_quality(data, n, quality)?);
     let room = Arc::new(PreparedRoom::with_quality(profile, bank, quality)?);
     let mut work = ResponseWork::new(&room)?;
     let position = room_geometry::position(&room.profile, [0., 1.4, 0.], 1.5, [1., 0., 0.])?;
