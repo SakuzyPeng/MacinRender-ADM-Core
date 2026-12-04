@@ -1,6 +1,9 @@
 //! Authenticated distance layers. The enclosing HrirData owns the reference
 //! response; other layers retain their original samples and estimated delays.
-use super::resources::{HrirData, sha256};
+use super::{
+    quality::Quality,
+    resources::{HrirData, sha256},
+};
 use crate::{Error, Result, geometry::Vec3};
 use serde_json::Value;
 
@@ -49,11 +52,19 @@ impl Collection {
     }
 
     pub fn summary(&self) -> Value {
+        self.summary_for_quality(Quality::Exact)
+    }
+
+    pub fn summary_for_quality(&self, quality: Quality) -> Value {
+        let early = match quality {
+            Quality::Exact | Quality::Realtime => "delay-aligned-image-path-radius",
+            Quality::Light => "fixed-reference-layer",
+        };
         serde_json::json!({"name":self.name,"variant":"HRIR_DFEQ100",
             "radii_m":self.layers.iter().map(|l|l.radius).collect::<Vec<_>>(),
             "reference_radius_m":self.layers[self.reference].radius,
             "direct_interpolation":"delay-aligned-linear-radius",
-            "early_interpolation":"delay-aligned-image-path-radius",
+            "early_interpolation":early,
             "late_interpolation":"fixed-reference-layer",
             "outside_range":"clamp-hrtf-only", "prepared_budget_bytes":MAX_BYTES,
             "layers":self.layers.iter().map(|l|serde_json::json!({

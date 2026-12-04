@@ -101,7 +101,7 @@ C ABI 走 **两阶段稳定** 模型：
   `adm_create_scene_stream_with_room_quality` 选档；未新增导出符号或修改公开 POD 布局，
   `SOVERSION` 保持 1。
 - 房间检查 JSON 追加 `late_field_inputs`、`late_taps`、`effective_hrir_output_taps` 和
-  `effective_band_taps` 加法字段；能力 JSON 在 `room-binaural` 的 `modes` 中追加 `light`。
+  `effective_band_taps` 加法字段；能力 JSON 在 `room-binaural` 的 `qualities` 中追加 `light`。
 - 算法取舍、数值与使用边界见 [ADR 0020](0020-room-quality-tiers.md)。
 
 ### v1.50（additive，左右独立 HpTF）

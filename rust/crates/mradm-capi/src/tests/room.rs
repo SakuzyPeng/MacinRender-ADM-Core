@@ -1,6 +1,6 @@
 //! The room-binaural Scene stream through the C ABI (from `room_render_test`, formerly driven by
 //! `room_fixture.py`, whose bundle is `tests/fixtures/room/synthetic`): room loading and
-//! inspection, both qualities, the screen and quality options, distance collections and SOFA,
+//! inspection, room qualities, the screen and quality options, distance collections and SOFA,
 //! the Scene session with its tail and room status, and an HRIR / SOFA conflict.
 use super::common::*;
 use crate::options::*;
@@ -176,7 +176,7 @@ fn rooms_load_and_options_check_screen_and_quality() {
     }
 }
 
-/// Both qualities prepare from the same raw HRIR and report their processing policy and the
+/// All qualities prepare from the same raw HRIR and report their processing policy and the
 /// session-fixed reflection pose budget; a distance collection reports every layer and a direct
 /// SOFA uses the native preparation.
 #[test]
@@ -208,14 +208,24 @@ fn inspections_report_the_quality_and_hrir() {
     assert_eq!(number(&light, "reflection_pose_update_frames"), 2048.0);
     assert!(number(&light, "reflection_paths") < number(&fast, "reflection_paths"));
     let collection = utf8_c_path(&fixtures().join("sofa/distance/distance_index.json"));
-    let info = room.inspect(Some(&collection), EXACT);
-    assert_eq!(
-        get(get(&info, "hrtf_collection"), "radii_m")
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    for (quality, early) in [
+        (EXACT, "delay-aligned-image-path-radius"),
+        (REALTIME, "delay-aligned-image-path-radius"),
+        (LIGHT, "fixed-reference-layer"),
+    ] {
+        let info = room.inspect(Some(&collection), quality);
+        let layers = get(&info, "hrtf_collection");
+        assert_eq!(get(layers, "radii_m").as_array().unwrap().len(), 2);
+        assert_eq!(
+            string(layers, "direct_interpolation"),
+            "delay-aligned-linear-radius"
+        );
+        assert_eq!(string(layers, "early_interpolation"), early);
+        assert_eq!(
+            string(layers, "late_interpolation"),
+            "fixed-reference-layer"
+        );
+    }
     let sofa = utf8_c_path(&fixtures().join("sofa/simple.sofa"));
     assert_eq!(
         number(&room.inspect(Some(&sofa), EXACT), "hrir_directions"),

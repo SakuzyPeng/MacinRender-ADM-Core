@@ -67,7 +67,8 @@ C++ 使用 `RoomConfig::quality = RoomQuality::realtime`。C ABI v1.48 提供：
 
 原有入口仍为精确档位，`adm_room_config_t` 大小不变。C ABI v1.51 追加 `ADM_ROOM_QUALITY_LIGHT=2`（CLI `--room-quality light`、内部策略 `room-light-v1`），面向 96 kHz 多层个人 SOFA、多声源连续运动与空间分区房间的低负载实时监听，采用二阶早反射、短窗 HRIR／材质 FIR、多锚点晚场单场折叠、单位 EQ 旁路以及 42.67 ms 八相位解耦调度，同时保持直达声近场距离层、到达样点零偏移与 256 帧处理 FIFO（详见 [ADR 0020](../adr/0020-room-quality-tiers.md)）。`set_room`／`clear_room` 保留 options
 选定的档位。检查 JSON 报告 `quality`、`processing_policy`、`fft_policy`、`reflection_update_frames`、`reflection_pose_limit_degrees`／`reflection_pose_update_frames` 以及有效 FIR／声场输入规模字段；
-状态 JSON 报告档位与几何周期，能力 JSON 在 `modes` 中列出三档。
+距离集合的 `hrtf_collection.early_interpolation` 在轻量档报告 `fixed-reference-layer`。
+状态 JSON 报告档位与几何周期。能力 JSON 用 `qualities` 列出三档，用 `modes` 列出房间模型。
 档位名本身不表示任意硬件或负载都能满足实时预算。
 
 ## 资源与处理

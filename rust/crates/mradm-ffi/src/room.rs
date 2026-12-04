@@ -200,7 +200,7 @@ pub(crate) fn description(
         value["field_anchors_metres"] = serde_json::json!(room.profile.field_anchors);
     }
     if let Some(collection) = &room.hrir.data.collection {
-        value["hrtf_collection"] = collection.summary();
+        value["hrtf_collection"] = collection.summary_for_quality(room.quality);
     }
     if let Some(cuda) = cuda {
         value["execution_backend"] = serde_json::json!("cuda");
