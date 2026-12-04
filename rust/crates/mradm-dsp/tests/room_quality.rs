@@ -1026,3 +1026,58 @@ fn light_preserves_direct_distance_arrival_alignment_and_collapses_spatial_late(
         "direct sound keeps distance gain/layer"
     );
 }
+
+fn first_late_impulse(room: &PreparedRoom) -> Vec<f32> {
+    let mut filter = mradm_dsp::room::partition::Long::new(room.late[0].clone()).unwrap();
+    let mut output = vec![0.; room.late_taps.next_multiple_of(BLOCK)];
+    let mut input = [0.; BLOCK];
+    input[0] = 1.;
+    for block in output.chunks_exact_mut(BLOCK) {
+        filter.process(&input, block).unwrap();
+        input[0] = 0.;
+    }
+    output
+}
+
+#[test]
+fn light_tail_trim_keeps_energy_at_a_partition_boundary() {
+    let base = common::fixture_with_quality(Quality::Light);
+    for last in [2046, 2047, 2048] {
+        let mut profile = (*base.room.profile).clone();
+        profile.late_taps = 4096;
+        profile.late = vec![0.; profile.late_taps * profile.late_directions.len()];
+        for row in profile.late.chunks_exact_mut(profile.late_taps) {
+            row[last] = 1.;
+            row[last + 32] = 0.0005;
+        }
+        let room =
+            PreparedRoom::with_quality(Arc::new(profile), base.room.hrir.clone(), Quality::Light)
+                .unwrap();
+        assert_eq!(room.late_taps, (last + 1).next_multiple_of(BLOCK));
+        assert!((first_late_impulse(&room)[last] - 1.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn light_preserves_mean_anchor_energy_when_late_and_scatter_cancel() {
+    let base = common::fixture_with_quality(Quality::Light);
+    let mut profile = (*base.room.profile).clone();
+    profile.field_anchors = vec![[2., 3., 1.2], [4., 3., 1.2], [3., 2., 1.2]];
+    profile.late_taps = 2048;
+    let directions = profile.late_directions.len();
+    let rows = 3 * directions;
+    profile.late = vec![0.; rows * profile.late_taps];
+    profile.early_scatter = vec![0.; rows * 16];
+    for i in 0..rows {
+        let anchor = i / directions;
+        profile.late[i * profile.late_taps + 1200] = [0., 1., -1.][anchor];
+        profile.early_scatter[i * 16 + 8] = [0.5, -0.5, 0.][anchor];
+    }
+    let mean_late_energy = 2. / 3. * profile.late_energy / directions as f64;
+    let room =
+        PreparedRoom::with_quality(Arc::new(profile), base.room.hrir.clone(), Quality::Light)
+            .unwrap();
+    let out = first_late_impulse(&room);
+    assert!((f64::from(out[1200]).powi(2) - mean_late_energy).abs() < 1e-7);
+    assert!((f64::from(out[8]).powi(2) - 0.5 / 3.).abs() < 1e-7);
+}

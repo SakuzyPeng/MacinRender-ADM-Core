@@ -261,6 +261,45 @@ impl PreparedRoom {
         })
     }
 
+    /// Collapse anchor-major FIRs to one field with the mean anchor energy.
+    fn mix_anchors(anchors: &[f32], field: &mut [f32], gain: f32) {
+        let width = field.len();
+        let inverse_count = 1. / (anchors.len() / width) as f64;
+        let mut target_energy = 0.;
+        let mut field_energy = 0.;
+        for (i, out) in field.iter_mut().enumerate() {
+            let mut sum = 0.;
+            for anchor in anchors.chunks_exact(width) {
+                let v = f64::from(anchor[i]);
+                sum += v;
+                target_energy += v * v;
+            }
+            *out = (sum * inverse_count) as f32;
+            field_energy += f64::from(*out).powi(2);
+        }
+        target_energy *= inverse_count;
+        if target_energy == 0. {
+            return;
+        }
+        // At cancellation the mean has no reliable waveform to amplify. Use
+        // the strongest complete anchor to retain directional and temporal cues.
+        if field_energy <= target_energy * f64::from(f32::EPSILON).powi(2) {
+            let mut strongest = 0.;
+            for anchor in anchors.chunks_exact(width) {
+                let energy = anchor.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>();
+                if energy > strongest {
+                    strongest = energy;
+                    field.copy_from_slice(anchor);
+                }
+            }
+            field_energy = strongest;
+        }
+        let scale = (f64::from(gain) * (target_energy / field_energy).sqrt()) as f32;
+        for v in field {
+            *v *= scale;
+        }
+    }
+
     fn prepare_late(
         profile: &RoomProfile,
         quality: Quality,
@@ -302,66 +341,16 @@ impl PreparedRoom {
         // directional field while preserving total reverberant and scatter energy.
         let mut combined = vec![0f32; directions * profile.late_taps];
         if inputs > 1 {
-            let inv = 1. / inputs as f64;
-            let mut target_late = 0f64;
-            let mut mean_late_e = 0f64;
-            for d in 0..directions {
-                let row = &mut combined[d * profile.late_taps..(d + 1) * profile.late_taps];
-                for (s, dst) in row.iter_mut().enumerate() {
-                    let mut sum = 0f64;
-                    for a in 0..inputs {
-                        let v =
-                            f64::from(profile.late[(a * directions + d) * profile.late_taps + s]);
-                        target_late += v * v;
-                        sum += v;
-                    }
-                    let m = sum * inv;
-                    mean_late_e += m * m;
-                    *dst = m as f32;
-                }
-            }
-            target_late *= inv;
-            let late_scale = (f64::from(late_gain)
-                * if mean_late_e > 1e-30 {
-                    (target_late / mean_late_e).sqrt()
-                } else {
-                    1.
-                }) as f32;
-            for v in &mut combined {
-                *v *= late_scale;
-            }
+            Self::mix_anchors(&profile.late, &mut combined, late_gain);
             if scatter_taps > 0 {
-                let mut mean_scatter = vec![0f32; directions * scatter_taps];
-                let mut target_sc = 0f64;
-                let mut mean_sc_e = 0f64;
-                for d in 0..directions {
-                    let row = &mut mean_scatter[d * scatter_taps..(d + 1) * scatter_taps];
-                    for (s, dst) in row.iter_mut().enumerate() {
-                        let mut sum = 0f64;
-                        for a in 0..inputs {
-                            let v = f64::from(
-                                profile.early_scatter[(a * directions + d) * scatter_taps + s],
-                            );
-                            target_sc += v * v;
-                            sum += v;
-                        }
-                        let m = sum * inv;
-                        mean_sc_e += m * m;
-                        *dst = m as f32;
-                    }
-                }
-                target_sc *= inv;
-                let sc_scale = if mean_sc_e > 1e-30 {
-                    (target_sc / mean_sc_e).sqrt() as f32
-                } else {
-                    1.
-                };
-                for d in 0..directions {
-                    let dst =
-                        &mut combined[d * profile.late_taps..d * profile.late_taps + scatter_taps];
-                    let src = &mean_scatter[d * scatter_taps..(d + 1) * scatter_taps];
-                    for (out, &v) in dst.iter_mut().zip(src) {
-                        *out += v * sc_scale;
+                let mut scatter = vec![0.; directions * scatter_taps];
+                Self::mix_anchors(&profile.early_scatter, &mut scatter, 1.);
+                for (row, scatter) in combined
+                    .chunks_exact_mut(profile.late_taps)
+                    .zip(scatter.chunks_exact(scatter_taps))
+                {
+                    for (out, &v) in row.iter_mut().zip(scatter) {
+                        *out += v;
                     }
                 }
             }
@@ -407,9 +396,8 @@ impl PreparedRoom {
             let aligned = cut.div_ceil(super::BLOCK) * super::BLOCK;
             if aligned < profile.late_taps {
                 effective_taps = aligned;
-                let fade = (profile.sample_rate as usize / 200)
-                    .min(effective_taps / 4)
-                    .max(1);
+                // Only samples at and after cut are within the energy budget.
+                let fade = (profile.sample_rate as usize / 200).min(aligned - cut);
                 for row in combined.chunks_exact_mut(profile.late_taps) {
                     for (i, v) in row[effective_taps - fade..effective_taps]
                         .iter_mut()
