@@ -1042,7 +1042,7 @@ fn first_late_impulse(room: &PreparedRoom) -> Vec<f32> {
     let mut output = vec![0.; room.late_taps.next_multiple_of(BLOCK)];
     let mut input = [0.; BLOCK];
     input[0] = 1.;
-    for block in output.chunks_exact_mut(BLOCK) {
+    for block in output.as_chunks_mut::<BLOCK>().0 {
         filter.process(&input, block).unwrap();
         input[0] = 0.;
     }
@@ -1118,7 +1118,7 @@ fn light_hrir_window_is_independent_of_output_padding() {
     use mradm_dsp::room::hrir::{HrirBank, TimeQuery};
     for padding in [384, 448] {
         let mut data = synthetic_hrir(240, 96, padding);
-        for row in data.impulses.chunks_exact_mut(240) {
+        for row in data.impulses.as_chunks_mut::<240>().0 {
             row[0] = 1.;
             row[200] = 1.;
             row[239] = 0.5;
@@ -1134,6 +1134,28 @@ fn light_hrir_window_is_independent_of_output_padding() {
         assert!((out[296] - 0.5).abs() < 1e-6);
         assert!(out[335].abs() < 1e-6);
     }
+}
+
+#[test]
+fn native_query_cache_separates_windowed_and_full_hrirs_at_the_same_fft_size() {
+    use mradm_dsp::room::hrir::{HrirBank, QueryCache};
+    let mut data = synthetic_hrir(240, 96, 384);
+    data.impulses[239] = 1.;
+    let direction = data.directions[0];
+    let data = Arc::new(data);
+    let full = HrirBank::with_quality(data.clone(), 1024, Quality::Realtime).unwrap();
+    let light = HrirBank::with_quality(data, 1024, Quality::Light).unwrap();
+    let mut cache = QueryCache::new(&full, 1);
+    let mut face = usize::MAX;
+    let mut out = vec![0.; full.stride() * 4];
+    cache
+        .query(&full, 0, direction, None, &mut face, &mut out)
+        .unwrap();
+    assert!(out.iter().any(|v| v.abs() > 0.5));
+    cache
+        .query(&light, 0, direction, None, &mut face, &mut out)
+        .unwrap();
+    assert!(out.iter().all(|v| *v == 0.));
 }
 
 #[test]
