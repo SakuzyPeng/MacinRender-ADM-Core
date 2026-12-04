@@ -201,7 +201,6 @@
  * v1.44：Scene stream 支持 Triple Balance，采样精确更新；既有 enum/POD/函数布局不变。
  * v1.45：新增 Triple Balance 模式 setter；D mode 为 48 kHz / 9.1.6、22.2 离线相干尺寸模式。
  * v1.50 新增：左右独立 HpTF 文件/内存配置与双耳状态；共同 auto_trim、完整快照和单一 revision。
- * v1.51 新增：ADM_ROOM_QUALITY_LIGHT（2），会话固定房间轻量实时档位；既有枚举值、POD 与符号不变。
  */
 
 /* ── Version macros ──────────────────────────────────────────────────────── */
@@ -1915,19 +1914,13 @@ adm_error_code_t adm_scene_stream_switch_backend_ex(const adm_scene_stream_t* st
                                                     char** out_error) ADM_API_NOEXCEPT;
 
 /* ── Native room rendering (v1.46, additive) ────────────────────────────────
- * Load/inspect/creation may allocate and read files. Active sessions retain all
- * resources in memory. No room API is an audio-device callback operation.
- * Room changes retain the listener HRIR and metres_per_unit. They prepare in the
- * background; failure leaves the audible room running. Only the newest pending
- * request survives. Stream/monitor lifetime and other setters follow their
- * existing serialization rules; Scene room setters do not borrow last-error storage.
+ * Load, inspect and creation may allocate and read files. Active sessions retain resources in memory.
+ * Room APIs run outside audio-device callbacks. Room changes retain the listener HRIR and metres_per_unit.
+ * Changes prepare in the background. Failure keeps the audible room, and only the newest pending request survives.
+ * Existing lifetime and serialization rules apply. Scene room setters do not borrow last-error storage.
  */
-/* v1.48: session-fixed room quality. Existing entry points select EXACT.
- * REALTIME uses native FFTs, a staggered reflection grid and bounded reflection
- * head-pose updates. v1.51 appends LIGHT: second-order reflections, reference-layer
- * reflection HRIRs (direct keeps radial distance layers), windowed short kernels,
- * single-hit surface materials and pre-mixed spatial late fields. Both retain
- * deterministic sample-clock scheduling without cross-platform bit contracts. */
+/* v1.48: session quality is fixed. Legacy entry points select EXACT. REALTIME staggers reflection updates.
+ * v1.51 adds LIGHT with shorter kernels and fewer reflections. See docs/adr/0020-room-quality-tiers.md. */
 typedef enum adm_room_quality_t {
     ADM_ROOM_QUALITY_EXACT = 0,
     ADM_ROOM_QUALITY_REALTIME = 1,
