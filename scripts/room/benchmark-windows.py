@@ -80,7 +80,7 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--calls', type=int)
     parser.add_argument('--frames', type=int, choices=[256, 512], default=512)
-    parser.add_argument('--quality', choices=['exact', 'realtime'], default='realtime')
+    parser.add_argument('--quality', choices=['exact', 'realtime', 'light'], default='realtime')
     parser.add_argument('--sources', type=int, nargs='+', choices=[1, 16, 32])
     parser.add_argument('--scenarios', nargs='+', choices=SCENARIOS)
     parser.add_argument('--workers', type=int, default=8)

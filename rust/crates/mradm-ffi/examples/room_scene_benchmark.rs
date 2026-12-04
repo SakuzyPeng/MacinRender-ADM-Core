@@ -1,7 +1,7 @@
 //! `mr_adm_room_scene_benchmark ROOM_JSON OTHER_ROOM_JSON [SECONDS=10]
 //! [all|stream|stream-cycles|stream-device|kernel|kernel-worker|latency] [SOURCES=32]
 //! [--device NAME|ID] [--osc-port PORT] [--capture NAME|--capture-loopback] [--recordings NEW_DIR]
-//! [--volume GAIN] [--quality exact|realtime] [--hrir PATH] [--source-ramps]`, or
+//! [--volume GAIN] [--quality exact|realtime|light] [--hrir PATH] [--source-ramps]`, or
 //! `mr_adm_room_scene_benchmark --list-devices` (formerly `tests/manual/room_scene_benchmark.cpp`,
 //! which drove the C++ live renderer, `SceneStreamEngine`, `SceneOutputSession` and
 //! `OscHeadTrackingReceiver`). Release builds only; `scripts/room/device-probe.py` drives it.
@@ -858,7 +858,7 @@ fn run() -> Result<bool, String> {
         return Err("usage: room_scene_benchmark ROOM_JSON OTHER_ROOM_JSON [SECONDS=10] \
             [all|stream|stream-cycles|stream-device|kernel|kernel-worker|latency] [SOURCES=32] [--device NAME|ID] \
             [--osc-port PORT] [--capture NAME|--capture-loopback] [--recordings NEW_DIR] [--volume GAIN] \
-            [--quality exact|realtime] [--hrir PATH] [--source-ramps]"
+            [--quality exact|realtime|light] [--hrir PATH] [--source-ramps]"
             .to_owned());
     }
     let seconds = args.get(3).map_or(Ok(10), |a| unsigned(a))?;

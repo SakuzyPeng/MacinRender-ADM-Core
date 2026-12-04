@@ -128,7 +128,7 @@ def main():
     parser.add_argument('--device', required=True, help='exact output name or current opaque ID; "null" for a dry run')
     parser.add_argument('--seconds', type=int, default=1800)
     parser.add_argument('--sources', type=int, choices=[1, 16, 32], default=32)
-    parser.add_argument('--quality', choices=['exact', 'realtime'], default='exact')
+    parser.add_argument('--quality', choices=['exact', 'realtime', 'light'], default='exact')
     parser.add_argument('--source-ramps', action='store_true', help='move each source at a distinct 512-frame event offset')
     parser.add_argument('--single-room-switch', action='store_true', help='switch once near the start, then keep the room fixed')
     parser.add_argument('--output', type=Path, required=True, help='new evidence directory')
