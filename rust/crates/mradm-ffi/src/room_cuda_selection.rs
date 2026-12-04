@@ -6,7 +6,7 @@ fn resolve(
     requested: Option<&str>,
     available: bool,
 ) -> Result<bool> {
-    if quality == Quality::Exact {
+    if quality != Quality::Realtime {
         return Ok(false);
     }
     let enabled = if let Some(value) = inherited {
@@ -26,8 +26,8 @@ fn resolve(
     Ok(enabled)
 }
 pub fn selected(quality: Quality, inherited: Option<bool>) -> Result<bool> {
-    // Exact never observes the opt-in. A room switch keeps its session's backend.
-    if quality == Quality::Exact {
+    // Only Realtime observes the CUDA opt-in. A room switch keeps its session's backend.
+    if quality != Quality::Realtime {
         return Ok(false);
     }
     let value = if inherited.is_none() {
@@ -53,6 +53,7 @@ mod tests {
     #[test]
     fn exact_default_and_inherited_backends_are_stable() {
         assert!(!resolve(Quality::Exact, Some(true), Some("invalid"), false).unwrap());
+        assert!(!resolve(Quality::Light, Some(true), Some("1"), false).unwrap());
         assert!(!resolve(Quality::Realtime, None, None, true).unwrap());
         assert!(!resolve(Quality::Realtime, Some(false), Some("1"), true).unwrap());
         assert!(resolve(Quality::Realtime, Some(true), Some("0"), true).unwrap());

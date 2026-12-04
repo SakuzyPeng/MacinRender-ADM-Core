@@ -179,6 +179,8 @@ pub(crate) fn description(
         "propagation_guard_frames":40,"alignment_guard_frames":room.profile.alignment_guard,
         "tail_frames":prepared.tail_frames(),"preroll_frames":prepared.preroll_frames(),
         "hrir_directions":room.hrir.data.directions.len(),"late_directions":room.profile.late_directions.len(),
+        "late_field_inputs":room.field_inputs,"late_taps":room.late_taps,
+        "effective_hrir_output_taps":room.hrir.output_taps,"effective_band_taps":room.band_taps,
         "reflection_paths":room.images.len(),"hrir_bank_bytes":room.hrir.storage_bytes(),
         "windows_mmcss_workers":crate::room_environment::mmcss_workers(),
         "scope":"Validated resource integrity; acoustic and realtime acceptance are separate."});

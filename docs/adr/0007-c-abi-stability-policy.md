@@ -1,7 +1,7 @@
 # ADR 0007：C ABI 稳定性承诺与版本策略
 
-> 状态：已接受（已进入阶段 2，当前 ABI 为 stable v1.50）
-> 日期：2026-05-17（增量记录持续更新至 2026-10-29 的 v1.50）
+> 状态：已接受（已进入阶段 2，当前 ABI 为 stable v1.51）
+> 日期：2026-05-17（增量记录持续更新至 2026-12-04 的 v1.51）
 > 适用范围：`adm_c_api` 模块（`include/adm/c_api.h` 与 `src/adm_c_api/`），以及任何通过该 ABI 的下游绑定（GUI（图形用户界面）、Rust CLI、Python/Node/Swift 绑定）。`adm_core` 与 `adm_render*` 的 C++ 内部 API 不受本 ADR 约束。
 > 2026-10-16：[ADR 0021](0021-rust-primary-project.md) 保留本 ADR 的全部兼容规则；实现语言不属于承诺，`adm_c_api.cpp`、`noexcept` 与 CMake `SOVERSION` 等实现条款在 C ABI 迁移期改写。
 
@@ -92,6 +92,17 @@ C ABI 走 **两阶段稳定** 模型：
 - 修改 callback `adm_progress_cb` 形参或调用约定。
 - 修改宏 `ADM_API_VERSION_*` 的含义。
 - 删除导出函数（必须走 deprecation 流程，见下）。
+
+### v1.51（additive，房间实时轻量档位）
+
+- `adm_room_quality_t` 末尾追加 `ADM_ROOM_QUALITY_LIGHT=2`（内部处理策略 `room-light-v1`）；
+  既有 `EXACT=0`、`REALTIME=1` 数值与语义不变。
+- 复用既有 `adm_render_options_set_room_quality`、`adm_room_inspect_with_quality` 与
+  `adm_create_scene_stream_with_room_quality` 选档；未新增导出符号或修改公开 POD 布局，
+  `SOVERSION` 保持 1。
+- 房间检查 JSON 追加 `late_field_inputs`、`late_taps`、`effective_hrir_output_taps` 和
+  `effective_band_taps` 加法字段；能力 JSON 在 `room-binaural` 的 `modes` 中追加 `light`。
+- 算法取舍、数值与使用边界见 [ADR 0020](0020-room-quality-tiers.md)。
 
 ### v1.50（additive，左右独立 HpTF）
 

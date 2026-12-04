@@ -1,6 +1,6 @@
 # 原生实时房间渲染
 
-状态：v1 功能已实现，提供精确与实时两档；48 kHz 三平台数值与参考波形回归通过。
+状态：v1 功能已实现，提供精确（`exact`）、实时（`realtime`）与实时轻量（`light`）三档；48 kHz 数值与参考波形回归通过。
 新增 96 kHz 处理和距离集合入口，独立证据见 [原生 96 kHz 房间](ROOM_NATIVE_96K.md)。
 实时容量按静态、头姿、换房和密集运动分别报告，档位本身不保证任意负载都满足截止时间。
 既有证据见 [验证记录](REALTIME_ROOM_VALIDATION.md)，档位对比见 [第一版档位验证](ROOM_QUALITY_V1.md)。
@@ -35,7 +35,7 @@ headLocked 分支加入同样的保护延迟。参考包为 256 帧（5.33 ms）
 不附加 +10 dB、分频、低频重定向或 split-power。extent / divergence / diffuse
 仍为声源语义，不能把 diffuse 当作房间湿声旋钮。
 
-## 精确与实时档位
+## 精确、实时与实时轻量档位
 
 默认 `exact` 保留现有标量 FFT、控制更新和跨平台数值基线。显式选择 `realtime` 时，
 房间实例启用原生 SIMD FFT，并在连续声源几何斜坡期间将早反射／晚场发送更新改为
@@ -65,11 +65,10 @@ C++ 使用 `RoomConfig::quality = RoomQuality::realtime`。C ABI v1.48 提供：
 - 检查：`adm_room_inspect_with_quality(context, config, quality, out_json)`；
 - Scene 流式渲染：`adm_create_scene_stream_with_room_quality(context, scene, room, quality, screen_json, out)`。
 
-原有入口仍为精确档位，`adm_room_config_t` 大小不变。`set_room`／`clear_room` 保留 options
-选定的档位。检查 JSON 报告 `quality`、`processing_policy`、`fft_policy` 和
-`reflection_update_frames`，以及 `reflection_pose_limit_degrees`／`reflection_pose_update_frames`；
-状态 JSON 报告档位与几何周期，能力 JSON 在 `qualities` 中列出两档。
-此档位名不表示所有主机都能满足实时预算，尤其频繁头姿仍可能触发全部声源反射重建。
+原有入口仍为精确档位，`adm_room_config_t` 大小不变。C ABI v1.51 追加 `ADM_ROOM_QUALITY_LIGHT=2`（CLI `--room-quality light`、内部策略 `room-light-v1`），面向 96 kHz 多层个人 SOFA、多声源连续运动与空间分区房间的低负载实时监听，采用二阶早反射、短窗 HRIR／材质 FIR、多锚点晚场单场折叠、单位 EQ 旁路以及 42.67 ms 八相位解耦调度，同时保持直达声近场距离层、到达样点零偏移与 256 帧处理 FIFO（详见 [ADR 0020](../adr/0020-room-quality-tiers.md)）。`set_room`／`clear_room` 保留 options
+选定的档位。检查 JSON 报告 `quality`、`processing_policy`、`fft_policy`、`reflection_update_frames`、`reflection_pose_limit_degrees`／`reflection_pose_update_frames` 以及有效 FIR／声场输入规模字段；
+状态 JSON 报告档位与几何周期，能力 JSON 在 `modes` 中列出三档。
+档位名本身不表示任意硬件或负载都能满足实时预算。
 
 ## 资源与处理
 

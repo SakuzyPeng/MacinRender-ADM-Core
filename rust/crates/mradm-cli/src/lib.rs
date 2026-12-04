@@ -220,7 +220,11 @@ pub fn run(service: &impl Service, args: Vec<OsString>) -> i32 {
             }
         }
         "room-check" => {
-            let quality = u32::from(values.text_or("--quality", "exact") == b"realtime");
+            let quality = match values.text_or("--quality", "exact").as_slice() {
+                b"realtime" => 1,
+                b"light" => 2,
+                _ => 0,
+            };
             let room = match service.load_room(&text("manifest")) {
                 Ok(room) => room,
                 Err(message) => {
@@ -491,7 +495,11 @@ fn render(service: &impl Service, v: &args::Values<'_>, log: &Logger) -> i32 {
             package: &package,
             hrir: &hrir,
             metres: v.f64("--room-metres-per-unit").unwrap_or(0.0),
-            quality: u32::from(v.text_or("--room-quality", "exact") == b"realtime"),
+            quality: match v.text_or("--room-quality", "exact").as_slice() {
+                b"realtime" => 1,
+                b"light" => 2,
+                _ => 0,
+            },
         });
     }
     let events = |event: Event<'_>| match event {

@@ -189,7 +189,7 @@ impl HeadSignal {
         Ok(Self {
             convolution: Dynamic::with_rate(2, taps, room.quality.fft(), room.profile.sample_rate)?,
             filter: vec![0.; 2 * taps],
-            query: vec![0.; 2 * room.hrir.data.output_taps],
+            query: vec![0.; 2 * room.hrir.output_taps],
             shape: None,
             face: usize::MAX,
             previous: [1., 0., 0.],
@@ -221,7 +221,7 @@ impl HeadSignal {
         let count = shape.samples(&room.profile, metres, previous, scene, samples)?;
         self.previous = effective_direction;
         self.filter.fill(0.);
-        let n = room.hrir.data.output_taps;
+        let n = room.hrir.output_taps;
         let taps = room.short_taps;
         for source in &samples[..count] {
             work.direct_hrir(
@@ -656,7 +656,7 @@ impl Slot {
         snapshot: bool,
     ) -> Result<()> {
         if snapshot {
-            if self.quality == Quality::Realtime {
+            if self.quality.is_deferred() {
                 self.moving[offset] =
                     self.control.geometry_ramping(sample) || self.live.geometry_ramping(sample);
                 // Screen mapping synthesizes a valid effective position. Keep
@@ -742,7 +742,7 @@ impl Voice {
             samples: [WeightedPosition::default(); MAX_SAMPLES],
             direct: [0.; BLOCK * 2],
             early: [0.; BLOCK * 2],
-            send: vec![0.; BLOCK * room.profile.field_inputs()],
+            send: vec![0.; BLOCK * room.field_inputs],
         })
     }
 
@@ -782,7 +782,13 @@ impl Voice {
         let memory = room.eq.taps - 1 + (room.short_taps - 1).max(room.send_taps - 1);
         if excitation && slot.world.iter().any(|v| *v != 0.) {
             if start >= self.until {
-                self.emitter.reset();
+                if room.quality == Quality::Light {
+                    self.emitter
+                        .stagger_eq(Quality::stagger_phase(slot.description.id))?;
+                    self.emitter.reset_at(start as usize);
+                } else {
+                    self.emitter.reset();
+                }
                 self.shape = None;
             }
             self.until = start + BLOCK as u64 + memory as u64;
@@ -836,7 +842,7 @@ impl Voice {
                 &mut self.samples,
             )?;
             if prepare_filters {
-                let defer = room.quality == Quality::Realtime
+                let defer = room.quality.is_deferred()
                     && slot.moving[begin]
                     && !slot.hard[begin]
                     && !room.quality.reflection_due(
@@ -844,7 +850,7 @@ impl Voice {
                         slot.description.id,
                         room.profile.sample_rate,
                     );
-                let defer_pose = room.quality == Quality::Realtime
+                let defer_pose = room.quality.is_deferred()
                     && !slot.hard[begin]
                     && !room.quality.reflection_pose_due(
                         start + begin as u64,
@@ -1102,6 +1108,7 @@ struct BlockJob {
     incoming: Option<Arc<Mutex<Voices>>>,
     current_output: Arc<Mutex<InstanceOutput>>,
     incoming_output: Option<Arc<Mutex<InstanceOutput>>>,
+    start: u64,
     order: [usize; MAX_SOURCES],
     sources: usize,
     draining: bool,
@@ -1157,7 +1164,8 @@ impl BlockJob {
         } else {
             BLOCK
         };
-        self.late_decoder.render_world(
+        self.late_decoder.render_world_at(
+            self.start,
             &current.field,
             current_frames,
             incoming.as_deref().map(|v| &v.field),
@@ -1252,7 +1260,8 @@ impl BlockJob {
         };
         // Independent field/decoder work overlaps the submitted GPU batch. The
         // final per-sample addition order is identical to the ordinary path.
-        self.late_decoder.render_world(
+        self.late_decoder.render_world_at(
+            self.start,
             &current.field,
             current_frames,
             incoming.as_deref().map(|v| &v.field),
@@ -1588,7 +1597,7 @@ impl Instance {
             output: Arc::new(Mutex::new(InstanceOutput {
                 field: WorldTail::new_field(prepared.room.clone())?,
                 lfe: Long::new(prepared.lfe.clone())?,
-                send: vec![0.; BLOCK * prepared.room.profile.field_inputs()],
+                send: vec![0.; BLOCK * prepared.room.field_inputs],
                 lfe_input: [0.; BLOCK],
                 lfe_output: [0.; BLOCK],
                 direct: [0.; 2 * BLOCK],
@@ -1716,7 +1725,7 @@ impl Instance {
                     .copy_from_slice(&slot.previous_screens);
                 input.born = slot.born;
                 input.marks = slot.marks;
-                if self.prepared.room.quality == Quality::Realtime {
+                if self.prepared.room.quality.is_deferred() {
                     input.moving = slot.moving;
                     input.hard = slot.hard;
                 }
@@ -1862,6 +1871,7 @@ impl Session {
             incoming: None,
             current_output: current.output.clone(),
             incoming_output: None,
+            start: 0,
             order: [0; MAX_SOURCES],
             sources: 0,
             draining: false,
@@ -2819,6 +2829,7 @@ impl Session {
         }
         {
             let mut job = self.paired.lock().unwrap();
+            job.start = start;
             job.order[..self.order.len()].copy_from_slice(&self.order);
             job.sources = self.order.len();
             job.draining = self.phase == 3;

@@ -449,6 +449,7 @@ const RENDERER_TRIPLE_BALANCE: i32 = 7;
 const RENDERER_ROOM_BINAURAL: i32 = 8;
 const ROOM_QUALITY_EXACT: i32 = 0;
 const ROOM_QUALITY_REALTIME: i32 = 1;
+const ROOM_QUALITY_LIGHT: i32 = 2;
 const SUBMIT_CLOSED: i32 = 3;
 const LOG_INFO: i32 = 1;
 const OUTPUT_NULL: i32 = 2;
@@ -910,7 +911,10 @@ pub unsafe extern "C" fn adm_create_scene_stream_with_room_quality(
     if context.is_null()
         || out.is_null()
         || header.is_none_or(|&size| (size as usize) < size_of::<adm_scene_stream_config_t>())
-        || !(quality == ROOM_QUALITY_EXACT || quality == ROOM_QUALITY_REALTIME)
+        || !matches!(
+            quality,
+            ROOM_QUALITY_EXACT | ROOM_QUALITY_REALTIME | ROOM_QUALITY_LIGHT
+        )
     {
         return INVALID_ARGUMENT;
     }
@@ -1661,11 +1665,7 @@ fn status_json(status: &RoomStatus) -> Option<String> {
         "failed",
     ];
     let state = *STATES.get(status.state as usize)?;
-    let quality = match status.quality as u32 {
-        0 => "exact",
-        1 => "realtime",
-        _ => "unknown",
-    };
+    let quality = status.quality.name();
     let message = status.message.as_str();
     let mut json = JsonText::default();
     write!(

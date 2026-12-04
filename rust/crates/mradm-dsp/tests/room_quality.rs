@@ -326,7 +326,10 @@ fn branch_updates_clear_previous_buckets_and_match_full_responses() {
 fn quality_is_fixed_and_incompatible_prepared_banks_are_rejected() {
     let exact = common::fixture();
     let fast = common::fixture_with_quality(Quality::Realtime);
-    assert!(Quality::try_from(2).is_err());
+    let light = common::fixture_with_quality(Quality::Light);
+    assert_eq!(Quality::try_from(2).unwrap(), Quality::Light);
+    assert_eq!("light".parse::<Quality>().unwrap(), Quality::Light);
+    assert!(Quality::try_from(3).is_err());
     assert!("unknown".parse::<Quality>().is_err());
     assert!(
         PreparedRoom::with_quality(
@@ -336,11 +339,30 @@ fn quality_is_fixed_and_incompatible_prepared_banks_are_rejected() {
         )
         .is_err()
     );
+    assert!(
+        PreparedRoom::with_quality(
+            exact.room.profile.clone(),
+            exact.room.hrir.clone(),
+            Quality::Light
+        )
+        .is_err()
+    );
     assert!(PreparedRoom::new(fast.room.profile.clone(), fast.room.hrir.clone()).is_err());
     let mut session = Session::new(exact, 1.5, true, false).unwrap();
     assert!(
         session
-            .queue_room(Box::new(Instance::new(fast, 0).unwrap()), 1)
+            .queue_room(Box::new(Instance::new(fast.clone(), 0).unwrap()), 1)
+            .is_err()
+    );
+    assert!(
+        session
+            .queue_room(Box::new(Instance::new(light.clone(), 0).unwrap()), 2)
+            .is_err()
+    );
+    let mut fast_session = Session::new(fast, 1.5, true, false).unwrap();
+    assert!(
+        fast_session
+            .queue_room(Box::new(Instance::new(light, 0).unwrap()), 1)
             .is_err()
     );
 }
@@ -706,4 +728,301 @@ fn short_room_switch_preserves_ramps_on_each_reflection_phase() {
             }
         }
     }
+}
+
+#[test]
+fn light_decouples_pose_budget_from_staggered_ramps_and_reproduces_preroll() {
+    use mradm_dsp::room::hrir::HrirBank;
+    let base = common::fixture_with_quality(Quality::Light);
+    let mut profile = (*base.room.profile).clone();
+    profile.identity.push_str("-light-long-eq");
+    profile.eq = vec![0.; 5000];
+    profile.eq[0] = 1.;
+    profile.eq[2500] = 0.05;
+    let (length, _, _) =
+        PreparedRoom::required_fft_for_quality(&profile, &base.room.hrir.data, Quality::Light)
+            .unwrap();
+    let bank = Arc::new(
+        HrirBank::with_quality(base.room.hrir.data.clone(), length, Quality::Light).unwrap(),
+    );
+    let prepared = Arc::new(
+        PreparedSet::new(Arc::new(
+            PreparedRoom::with_quality(Arc::new(profile), bank, Quality::Light).unwrap(),
+        ))
+        .unwrap(),
+    );
+    assert_eq!(prepared.room.quality.policy(), "room-light-v1");
+    assert_eq!(prepared.room.images.len(), 25);
+    assert_eq!(prepared.room.eq.taps, 4096);
+
+    let descriptions: Vec<_> = (1..=8)
+        .map(|id| RoomDescription {
+            id,
+            position: around(id as f32 * 45.),
+            ..Default::default()
+        })
+        .collect();
+    let goal = (prepared.preroll_frames().div_ceil(2048) + 2) * 2048;
+    let end = goal + 4096;
+    let pcm: Vec<_> = (0..end)
+        .map(|i| ((i * 29 % 131) as f32 - 65.) / 512.)
+        .collect();
+    let mut events = Vec::new();
+    for block in 0..(end / 512) {
+        for source in 0..descriptions.len() {
+            let sample = block * 512 + (source * 97 + 13) % 512;
+            if sample < end {
+                events.push((
+                    sample,
+                    RoomCommand {
+                        element: source as u32,
+                        changed: 4,
+                        duration: 512,
+                        state: State {
+                            position: around(source as f32 * 45. + block as f32 * 2.5),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+    }
+    events.sort_by_key(|v| v.0);
+    let pose_at = |sample: usize| {
+        let step = (sample / 197) as f32;
+        [
+            ((179.4 + step * 0.22 + 180.) % 360.) - 180.,
+            12. + step * 0.05,
+            -4. + step * 0.03,
+        ]
+    };
+    let render = |begin: usize, chunks: &[usize]| {
+        let mut session = Session::new(prepared.clone(), 1.5, true, true).unwrap();
+        session.configure(&descriptions).unwrap();
+        session.reset(begin as u64).unwrap();
+        for (_, command) in events.iter().filter(|(s, _)| *s < begin) {
+            session.prime(command, begin as u64).unwrap();
+        }
+        let mut at = begin;
+        let mut sequence = 0;
+        let mut result = Vec::new();
+        let mut out = vec![0.; 8192];
+        while at < end {
+            if at == begin || at.is_multiple_of(197) {
+                session.set_pose(pose_at(at)).unwrap();
+            }
+            let next_pose = (at / 197 + 1) * 197;
+            let next_event = events
+                .iter()
+                .map(|(s, _)| *s)
+                .find(|&s| s > at)
+                .unwrap_or(end);
+            let count = chunks[sequence % chunks.len()]
+                .min(next_pose - at)
+                .min(next_event - at)
+                .min(end - at);
+            let cmds: Vec<_> = events
+                .iter()
+                .filter(|(s, _)| *s == at)
+                .map(|(_, c)| RoomCommand { offset: 0, ..*c })
+                .collect();
+            session
+                .process(
+                    count,
+                    (0..descriptions.len()).map(|_| Some(&pcm[at..at + count])),
+                    &[],
+                    &cmds,
+                    &mut out[..2 * count],
+                )
+                .unwrap();
+            result.extend_from_slice(&out[..2 * count]);
+            at += count;
+            sequence += 1;
+        }
+        result
+    };
+    let full = render(0, &[4096]);
+    assert!(bits(&full, &render(0, &[1, 71, 243, 19, 1024])));
+    let begin = (goal - prepared.preroll_frames()) / 2048 * 2048;
+    assert!(begin > 0);
+    assert!(bits(
+        &full[2 * goal..],
+        &render(begin, &[73, 256, 1024])[2 * (goal - begin)..]
+    ));
+}
+
+#[test]
+fn light_preserves_direct_distance_arrival_alignment_and_collapses_spatial_late() {
+    use mradm_dsp::room::{geometry as room_geometry, hrir::HrirBank, prepared::ResponseWork};
+    let exact_col = common::fixture_with_collection(Quality::Exact);
+    let mut profile = (*exact_col.room.profile).clone();
+    profile.identity.push_str("-light-spatial-band");
+    profile.band_taps = 512;
+    profile.band_offset = 256;
+    profile.bands = vec![0.; 8 * 512];
+    for b in 0..8 {
+        profile.bands[b * 512 + 256] = 1.;
+    }
+    profile.field_anchors = vec![[2., 3., 1.2], [4., 3., 1.2], [3.4, 2., 1.2]];
+    let single_late = profile.late.clone();
+    profile.late = (0..3).flat_map(|_| single_late.iter().copied()).collect();
+    profile.early_scatter = vec![0.02; 3 * profile.late_directions.len() * 16];
+    profile.eq = vec![1.];
+    let profile = Arc::new(profile);
+
+    let base_hrir = &exact_col.room.hrir.data;
+    let pad_rows = |impulses: &[f32], old_taps: usize| -> Vec<f32> {
+        impulses
+            .chunks_exact(old_taps)
+            .flat_map(|row| {
+                let mut padded = vec![0.; 480];
+                padded[..old_taps].copy_from_slice(row);
+                padded
+            })
+            .collect()
+    };
+    let near_src = base_hrir.collection.as_ref().unwrap().layers[0]
+        .data
+        .as_ref()
+        .unwrap();
+    let near_data = mradm_dsp::room::resources::HrirData {
+        sample_rate: near_src.sample_rate,
+        source_sample_rate: None,
+        identity: "synthetic-near-480".into(),
+        source_sofa_sha256: None,
+        source_geometry: None,
+        collection: None,
+        impulses: pad_rows(&near_src.impulses, near_src.taps),
+        taps: 480,
+        directions: near_src.directions.clone(),
+        faces: near_src.faces.clone(),
+        delays: near_src.delays.clone(),
+        guard: near_src.guard,
+        preprocessing_guard: 0,
+        output_taps: 768,
+    };
+    let long_hrir = Arc::new(mradm_dsp::room::resources::HrirData {
+        sample_rate: base_hrir.sample_rate,
+        source_sample_rate: None,
+        identity: "synthetic-collection-480".into(),
+        source_sofa_sha256: None,
+        source_geometry: None,
+        collection: Some(mradm_dsp::room::collection::Collection {
+            name: "Synthetic 480".into(),
+            reference: 1,
+            reviews: serde_json::Value::Null,
+            layers: vec![
+                mradm_dsp::room::collection::Layer {
+                    radius: 0.3,
+                    quality: serde_json::Value::Null,
+                    data: Some(near_data),
+                },
+                mradm_dsp::room::collection::Layer {
+                    radius: 1.5,
+                    quality: serde_json::Value::Null,
+                    data: None,
+                },
+            ],
+        }),
+        impulses: pad_rows(&base_hrir.impulses, base_hrir.taps),
+        taps: 480,
+        directions: base_hrir.directions.clone(),
+        faces: base_hrir.faces.clone(),
+        delays: base_hrir.delays.clone(),
+        guard: base_hrir.guard,
+        preprocessing_guard: 0,
+        output_taps: 768,
+    });
+
+    let (exact_fft, _, _) =
+        PreparedRoom::required_fft_for_quality(&profile, &long_hrir, Quality::Exact).unwrap();
+    let (light_fft, _, _) =
+        PreparedRoom::required_fft_for_quality(&profile, &long_hrir, Quality::Light).unwrap();
+    assert_eq!(exact_fft, 2048);
+    assert_eq!(light_fft, 1024);
+
+    let exact_room = PreparedRoom::with_quality(
+        profile.clone(),
+        Arc::new(HrirBank::with_quality(long_hrir.clone(), exact_fft, Quality::Exact).unwrap()),
+        Quality::Exact,
+    )
+    .unwrap();
+    let light_room = PreparedRoom::with_quality(
+        profile.clone(),
+        Arc::new(HrirBank::with_quality(long_hrir, light_fft, Quality::Light).unwrap()),
+        Quality::Light,
+    )
+    .unwrap();
+    assert_eq!(exact_room.field_inputs, 3);
+    assert_eq!(light_room.field_inputs, 1);
+    assert_eq!(light_room.band_taps, 97);
+    assert_eq!(light_room.band_shift, 256 - 48);
+    assert_eq!(light_room.eq_scalar, Some(1.));
+    assert!(light_room.decoder_hrir.fft_length < light_room.fft_length);
+
+    let rot = room_geometry::Rotation::new([0.; 3]).unwrap();
+    let near = room_geometry::position(&profile, [0., 0.3, 0.], 1., [1., 0., 0.]).unwrap();
+    let far = room_geometry::position(&profile, [0., 1.5, 0.], 1., [1., 0., 0.]).unwrap();
+    let mut ew = ResponseWork::new(&exact_room).unwrap();
+    let mut lw = ResponseWork::new(&light_room).unwrap();
+    ew.build_branches(
+        &exact_room,
+        &[room_geometry::WeightedPosition {
+            position: near,
+            weight: 1.,
+        }],
+        &rot,
+        true,
+        false,
+    )
+    .unwrap();
+    lw.build_branches(
+        &light_room,
+        &[room_geometry::WeightedPosition {
+            position: near,
+            weight: 1.,
+        }],
+        &rot,
+        true,
+        false,
+    )
+    .unwrap();
+    let peak_index = |s: &[f32]| {
+        s.iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .unwrap()
+            .0
+    };
+    assert_eq!(
+        peak_index(&ew.impulse[..exact_room.short_taps]),
+        peak_index(&lw.impulse[..light_room.short_taps]),
+        "windowed band/HRIR shift must keep exact direct arrival sample"
+    );
+    let mut lw_far = ResponseWork::new(&light_room).unwrap();
+    lw_far
+        .build_branches(
+            &light_room,
+            &[room_geometry::WeightedPosition {
+                position: far,
+                weight: 1.,
+            }],
+            &rot,
+            true,
+            false,
+        )
+        .unwrap();
+    let near_e: f64 = lw.impulse[..light_room.short_taps]
+        .iter()
+        .map(|v| f64::from(*v).powi(2))
+        .sum();
+    let far_e: f64 = lw_far.impulse[..light_room.short_taps]
+        .iter()
+        .map(|v| f64::from(*v).powi(2))
+        .sum();
+    assert!(
+        near_e > far_e * 4.,
+        "direct sound keeps distance gain/layer"
+    );
 }

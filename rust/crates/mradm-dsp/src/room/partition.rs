@@ -709,7 +709,6 @@ impl LongFilters {
 }
 
 pub struct Long {
-    #[cfg(feature = "room-gpu-experiment")]
     initial_phase: usize,
     filters: Arc<LongFilters>,
     head: Uniform,
@@ -857,7 +856,6 @@ impl LongReader {
 impl Long {
     pub fn new(filters: Arc<LongFilters>) -> Result<Self> {
         Ok(Self {
-            #[cfg(feature = "room-gpu-experiment")]
             initial_phase: 0,
             head: Uniform::new(&filters.head)?,
             tail: filters.tail.as_ref().map(Uniform::new).transpose()?,
@@ -876,7 +874,6 @@ impl Long {
     }
     /// Preparation-only zero prehistory offsets the long FFT boundaries, not
     /// the FIR's sample origin. The head and the 2048-frame tail offset stay put.
-    #[cfg(feature = "room-gpu-experiment")]
     pub(crate) fn initialize_phase(&mut self, phase: usize) -> Result<()> {
         if self.filters.head.policy != FftPolicy::Native
             || phase >= 2048
@@ -890,23 +887,25 @@ impl Long {
         self.reset();
         Ok(())
     }
-    pub fn reset(&mut self) {
+    pub(crate) fn reset_at(&mut self, offset: usize) {
         self.head.reset();
         if let Some(tail) = &mut self.tail {
             tail.reset();
         }
         self.collected.fill(0.);
         self.ready.fill(0.);
-        self.position = 0;
-        #[cfg(feature = "room-gpu-experiment")]
-        {
-            self.position = self.initial_phase;
-        }
+        self.position = if self.tail.is_some() {
+            (self.initial_phase + offset) % 2048
+        } else {
+            0
+        };
+    }
+    pub fn reset(&mut self) {
+        self.reset_at(0);
     }
     /// Fork an identical EQ before changing its input send. The prepared filter
     /// must be the same allocation: `ready` contains already filtered samples.
     pub fn copy_history_from(&mut self, source: &Self) -> Result<()> {
-        #[cfg(feature = "room-gpu-experiment")]
         if self.initial_phase != source.initial_phase {
             return Err(Error::InvalidArgument(
                 "Cannot copy mismatched EQ partition phases",
@@ -958,7 +957,6 @@ impl Long {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "room-gpu-experiment")]
     #[test]
     fn staggered_long_fir_preserves_sample_origin_support_reset_and_fork() {
         let taps = 32781;

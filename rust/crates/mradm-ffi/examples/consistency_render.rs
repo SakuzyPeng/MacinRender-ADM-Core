@@ -111,8 +111,15 @@ fn apply_args(args: &Value, r: &mut Request) -> Result<(), Failure> {
                 r.routing = DsRouting::Matrix as u32;
             }
             "--room-quality" => {
-                require(v == "exact" || v == "realtime", "unsupported room quality")?;
-                r.room.quality = u32::from(v == "realtime");
+                require(
+                    matches!(v, "exact" | "realtime" | "light"),
+                    "unsupported room quality",
+                )?;
+                r.room.quality = match v {
+                    "realtime" => 1,
+                    "light" => 2,
+                    _ => 0,
+                };
             }
             "--triple-balance-mode" => {
                 require(

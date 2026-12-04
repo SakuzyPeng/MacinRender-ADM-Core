@@ -14,6 +14,7 @@ use std::ptr;
 const SCREEN: &CStr = c"{\"schema\":\"mradm.screen-config\",\"version\":1,\"reproduction\":{\"coordinates\":\"polar\",\"centre\":[0,0,1],\"width\":90,\"aspect_ratio\":1.78}}";
 const EXACT: i32 = 0;
 const REALTIME: i32 = 1;
+const LIGHT: i32 = 2;
 const ROOM_BINAURAL: i32 = 8;
 
 fn fixtures() -> PathBuf {
@@ -166,8 +167,9 @@ fn rooms_load_and_options_check_screen_and_quality() {
             OK
         );
         assert_eq!(adm_render_options_set_room_quality(options.0, REALTIME), OK);
+        assert_eq!(adm_render_options_set_room_quality(options.0, LIGHT), OK);
         assert_eq!(
-            adm_render_options_set_room_quality(options.0, 2),
+            adm_render_options_set_room_quality(options.0, 3),
             INVALID_ARGUMENT
         );
         assert_eq!(adm_render_options_set_room(options.0, ptr::null()), OK);
@@ -184,17 +186,27 @@ fn inspections_report_the_quality_and_hrir() {
     let room = Room::load(&root.join("room.json"));
     let exact = room.inspect(None, EXACT);
     let fast = room.inspect(None, REALTIME);
+    let light = room.inspect(None, LIGHT);
     assert_eq!(
-        (string(&exact, "quality"), string(&fast, "quality")),
-        ("exact", "realtime")
+        (
+            string(&exact, "quality"),
+            string(&fast, "quality"),
+            string(&light, "quality"),
+        ),
+        ("exact", "realtime", "light")
     );
     assert_eq!(string(&exact, "hrir_hash"), string(&fast, "hrir_hash"));
+    assert_eq!(string(&exact, "hrir_hash"), string(&light, "hrir_hash"));
     assert_eq!(string(&exact, "processing_policy"), "room-exact-v1");
     assert_eq!(string(&fast, "processing_policy"), "room-realtime-v2");
+    assert_eq!(string(&light, "processing_policy"), "room-light-v1");
     assert_eq!(number(&exact, "reflection_pose_limit_degrees"), 0.0);
     assert_eq!(number(&exact, "reflection_pose_update_frames"), 0.0);
     assert_eq!(number(&fast, "reflection_pose_limit_degrees"), 0.5);
     assert_eq!(number(&fast, "reflection_pose_update_frames"), 1024.0);
+    assert_eq!(number(&light, "reflection_pose_limit_degrees"), 6.0);
+    assert_eq!(number(&light, "reflection_pose_update_frames"), 2048.0);
+    assert!(number(&light, "reflection_paths") < number(&fast, "reflection_paths"));
     let collection = utf8_c_path(&fixtures().join("sofa/distance/distance_index.json"));
     let info = room.inspect(Some(&collection), EXACT);
     assert_eq!(
@@ -218,10 +230,10 @@ fn scene(root: &Path, output_rate: u32, screen: bool, hrir: Option<&Path>, quali
     let mut room = Room::load(&root.join("room.json"));
     let hrir_text = hrir.map(utf8_c_path);
     let inspection = room.inspect(hrir_text.as_ref(), quality);
-    let expected_quality = if quality == EXACT {
-        "exact"
-    } else {
-        "realtime"
+    let expected_quality = match quality {
+        EXACT => "exact",
+        REALTIME => "realtime",
+        _ => "light",
     };
     assert_eq!(string(&inspection, "quality"), expected_quality);
     let tail = number(&inspection, "tail_frames") as u64;
@@ -403,6 +415,7 @@ fn room_scene_sessions_render_with_the_default_hrir() {
     scene(&root, 48000, true, None, EXACT);
     scene(&root, 48000, false, None, REALTIME);
     scene(&root, 44100, true, None, REALTIME);
+    scene(&root, 48000, true, None, LIGHT);
 }
 
 #[test]
@@ -412,6 +425,7 @@ fn room_scene_sessions_render_with_a_distance_collection() {
     let collection = fixtures().join("sofa/distance/distance_index.json");
     scene(&root, 48000, false, Some(&collection), EXACT);
     scene(&root, 44100, true, Some(&collection), REALTIME);
+    scene(&root, 48000, true, Some(&collection), LIGHT);
 }
 
 /// With the default HRIR moved away, a direct SOFA prepares natively; an explicit prepared bank

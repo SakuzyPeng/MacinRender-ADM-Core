@@ -884,7 +884,7 @@ pub unsafe extern "C" fn adm_render_options_set_room_quality(
     quality: i32,
 ) -> i32 {
     let o = options_or!(options, guard::INVALID_ARGUMENT);
-    if !(0..=1).contains(&quality) {
+    if !(0..=2).contains(&quality) {
         return guard::INVALID_ARGUMENT;
     }
     o.room_quality = quality as u32;
@@ -1000,7 +1000,8 @@ mod tests {
             assert_eq!(adm_render_options_set_opus_bitrate_per_ch_kbps(o, 0), 0);
             assert_eq!(adm_render_options_set_output_layout(o, ptr::null()), 1);
             assert_eq!(adm_render_options_set_room_quality(ptr::null_mut(), 0), 1);
-            assert_eq!(adm_render_options_set_room_quality(o, 2), 1);
+            assert_eq!(adm_render_options_set_room_quality(o, 2), 0);
+            assert_eq!(adm_render_options_set_room_quality(o, 3), 1);
             assert_eq!(adm_render_options_set_room(ptr::null_mut(), ptr::null()), 1);
             assert_eq!(adm_render_options_set_room(o, ptr::null()), 0);
             assert_eq!(adm_render_options_set_screen_config_json(o, ptr::null()), 0);

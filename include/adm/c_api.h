@@ -201,12 +201,13 @@
  * v1.44：Scene stream 支持 Triple Balance，采样精确更新；既有 enum/POD/函数布局不变。
  * v1.45：新增 Triple Balance 模式 setter；D mode 为 48 kHz / 9.1.6、22.2 离线相干尺寸模式。
  * v1.50 新增：左右独立 HpTF 文件/内存配置与双耳状态；共同 auto_trim、完整快照和单一 revision。
+ * v1.51 新增：ADM_ROOM_QUALITY_LIGHT（2），会话固定房间轻量实时档位；既有枚举值、POD 与符号不变。
  */
 
 /* ── Version macros ──────────────────────────────────────────────────────── */
 
 #define ADM_API_VERSION_MAJOR 1
-#define ADM_API_VERSION_MINOR 50
+#define ADM_API_VERSION_MINOR 51
 #define ADM_API_VERSION_PATCH 0
 #define ADM_API_VERSION ((ADM_API_VERSION_MAJOR * 10000) + (ADM_API_VERSION_MINOR * 100) + ADM_API_VERSION_PATCH)
 
@@ -1923,9 +1924,15 @@ adm_error_code_t adm_scene_stream_switch_backend_ex(const adm_scene_stream_t* st
  */
 /* v1.48: session-fixed room quality. Existing entry points select EXACT.
  * REALTIME uses native FFTs, a staggered reflection grid and bounded reflection
- * head-pose updates. It retains deterministic sample-clock scheduling but has
- * no cross-platform bit contract. Inspect JSON identifies the processing policy. */
-typedef enum adm_room_quality_t { ADM_ROOM_QUALITY_EXACT = 0, ADM_ROOM_QUALITY_REALTIME = 1 } adm_room_quality_t;
+ * head-pose updates. v1.51 appends LIGHT: second-order reflections, reference-layer
+ * reflection HRIRs (direct keeps radial distance layers), windowed short kernels,
+ * single-hit surface materials and pre-mixed spatial late fields. Both retain
+ * deterministic sample-clock scheduling without cross-platform bit contracts. */
+typedef enum adm_room_quality_t {
+    ADM_ROOM_QUALITY_EXACT = 0,
+    ADM_ROOM_QUALITY_REALTIME = 1,
+    ADM_ROOM_QUALITY_LIGHT = 2
+} adm_room_quality_t;
 
 typedef struct adm_room_t adm_room_t;
 typedef struct adm_room_config_t {

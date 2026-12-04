@@ -236,7 +236,7 @@ pub fn prepare(
             ));
         }
     }
-    let (length, _, _) = PreparedRoom::required_fft(profile, &data)?;
+    let (length, _, _) = PreparedRoom::required_fft_for_quality(profile, &data, quality)?;
     type Cache = std::collections::BTreeMap<
         (String, String, Option<String>, usize, Quality),
         std::sync::Weak<PreparedSet>,
@@ -266,7 +266,7 @@ pub fn prepare(
         Some(reuse) if reuse.room.hrir.fft_length == length && reuse.room.quality == quality => {
             reuse.room.hrir.clone()
         }
-        _ => Arc::new(HrirBank::with_policy(data, length, quality.fft())?),
+        _ => Arc::new(HrirBank::with_quality(data, length, quality)?),
     };
     let room = Arc::new(PreparedRoom::with_quality(profile.clone(), bank, quality)?);
     let prepared = Arc::new(PreparedSet::new(room)?);

@@ -760,6 +760,11 @@ fn room_check_prints_a_json_report_and_reports_failures() {
             "realtime",
             "room-realtime-v2",
         ),
+        (
+            &["room-check", manifest, "--quality", "light"][..],
+            "light",
+            "room-light-v1",
+        ),
     ] {
         let stdout = success_stdout(&exe, args);
         let report = mradm_json::parse(stdout.as_bytes()).unwrap();

@@ -123,7 +123,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut early = direct;
     let mut late = direct;
     let mut scatter = direct;
-    let mut send = vec![0.; BLOCK * profile.field_inputs()];
+    let mut send = vec![0.; BLOCK * room.field_inputs];
     input[0] = 1.;
     for start in (0..frames).step_by(BLOCK) {
         emitter.process(&input, &[1.; BLOCK], &mut direct, &mut early, &mut send)?;

@@ -44,6 +44,7 @@ pub struct adm_room_config_t {
 /// `adm_room_quality_t`.
 const EXACT: i32 = 0;
 const REALTIME: i32 = 1;
+const LIGHT: i32 = 2;
 
 /// The C++ room checks' locator.
 const ROOM: &[u8] = b"room-binaural";
@@ -199,7 +200,7 @@ pub unsafe extern "C" fn adm_room_inspect_with_quality(
     if !out_json.is_null() {
         unsafe { *out_json = ptr::null_mut() };
     }
-    if context.is_null() || out_json.is_null() || !(quality == EXACT || quality == REALTIME) {
+    if context.is_null() || out_json.is_null() || !matches!(quality, EXACT | REALTIME | LIGHT) {
         return guard::INVALID_ARGUMENT;
     }
     caught(context, None, || unsafe {

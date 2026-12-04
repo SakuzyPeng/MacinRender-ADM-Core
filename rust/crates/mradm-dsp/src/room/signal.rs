@@ -69,12 +69,12 @@ impl Emitter {
                 room.profile.sample_rate,
             )?,
             send: Dynamic::reader_at_rate(
-                room.profile.field_inputs(),
+                room.field_inputs,
                 room.send_taps,
                 room.quality.fft(),
                 room.profile.sample_rate,
             )?,
-            send_impulse: vec![0.; room.send_taps * room.profile.field_inputs()],
+            send_impulse: vec![0.; room.send_taps * room.field_inputs],
             direct_input: [0.; BLOCK],
             wet_input: [0.; BLOCK],
             scaled: [0.; BLOCK],
@@ -102,7 +102,6 @@ impl Emitter {
             Dynamic::reader_at_rate(2, 1, self.room.quality.fft(), self.room.profile.sample_rate)?;
         Ok(())
     }
-    #[cfg(feature = "room-gpu-experiment")]
     pub(crate) fn stagger_eq(&mut self, phase: usize) -> Result<()> {
         self.direct_eq.initialize_phase(phase)?;
         self.wet_eq.initialize_phase(phase)
@@ -139,12 +138,16 @@ impl Emitter {
     }
 
     pub fn reset(&mut self) {
+        self.reset_at(0);
+    }
+
+    pub(crate) fn reset_at(&mut self, offset: usize) {
         #[cfg(feature = "room-gpu-experiment")]
         if let Some(gpu) = &mut self.gpu {
             gpu.reset();
         }
-        self.direct_eq.reset();
-        self.wet_eq.reset();
+        self.direct_eq.reset_at(offset);
+        self.wet_eq.reset_at(offset);
         self.direct_history.reset();
         self.wet_history.reset();
         self.direct.reset();
@@ -285,9 +288,11 @@ impl Emitter {
             return Ok(());
         }
         let rotation = Rotation::new(orientation)?;
-        // Preserve the v1 geometry catch-up caused by a new head pose. Only
-        // pose-only work may be held; source motion does not get a coarser clock.
-        let catch_up_geometry = orientation != self.orientation && geometry_pending;
+        // Preserve the v1 geometry catch-up caused by a new head pose in Realtime.
+        // Light decouples head-tracking updates from staggered source reflections.
+        let catch_up_geometry = self.room.quality == super::quality::Quality::Realtime
+            && orientation != self.orientation
+            && geometry_pending;
         let hold_pose = !catch_up_geometry
             && (!pose_pending
                 || (defer_pose
@@ -363,20 +368,44 @@ impl Emitter {
             self.eq_shared = false;
         }
         self.render_direct = direct;
-        if direct {
-            self.direct_eq.process(input, &mut self.direct_input)?;
-            self.direct
-                .begin_with_history(&mut self.direct_history, &self.direct_input)?;
-        }
-        if !self.eq_shared {
-            for i in 0..BLOCK {
-                self.scaled[i] = input[i] * wet_gain[i];
+        if let Some(gain) = self.room.eq_scalar {
+            if direct {
+                if gain == 1. {
+                    self.direct
+                        .begin_with_history(&mut self.direct_history, input)?;
+                } else {
+                    for (dst, &src) in self.direct_input.iter_mut().zip(input) {
+                        *dst = src * gain;
+                    }
+                    self.direct
+                        .begin_with_history(&mut self.direct_history, &self.direct_input)?;
+                }
             }
-            self.wet_eq.process(&self.scaled, &mut self.wet_input)?;
-            self.early
-                .begin_with_history(&mut self.wet_history, &self.wet_input)?;
+            if !self.eq_shared {
+                for ((dst, &src), &wet) in self.wet_input.iter_mut().zip(input).zip(wet_gain) {
+                    *dst = (src * wet) * gain;
+                }
+                self.early
+                    .begin_with_history(&mut self.wet_history, &self.wet_input)?;
+            } else {
+                self.early.begin_shared();
+            }
         } else {
-            self.early.begin_shared();
+            if direct {
+                self.direct_eq.process(input, &mut self.direct_input)?;
+                self.direct
+                    .begin_with_history(&mut self.direct_history, &self.direct_input)?;
+            }
+            if !self.eq_shared {
+                for i in 0..BLOCK {
+                    self.scaled[i] = input[i] * wet_gain[i];
+                }
+                self.wet_eq.process(&self.scaled, &mut self.wet_input)?;
+                self.early
+                    .begin_with_history(&mut self.wet_history, &self.wet_input)?;
+            } else {
+                self.early.begin_shared();
+            }
         }
         self.send.begin_shared();
         #[cfg(feature = "room-gpu-experiment")]
@@ -484,6 +513,8 @@ struct Decoders {
     room: Arc<PreparedRoom>,
     decoders: Vec<Decoder>,
     orientation: [f32; 3],
+    held_rotation: Rotation,
+    pose_budget_cosine: f64,
     initialized: bool,
     changed: bool,
     begin: bool,
@@ -679,7 +710,8 @@ impl WorldTail {
     }
     fn new_kind(room: Arc<PreparedRoom>, kind: TailKind) -> Result<Self> {
         let count = room.field_channels();
-        let inputs = room.profile.field_inputs();
+        let inputs = room.field_inputs;
+        let decoder_taps = room.decoder_hrir.output_taps;
         let point_decoder = kind != TailKind::Field && room.early_channels() == 2;
         let decoders = (0..count)
             .map(|index| {
@@ -687,7 +719,7 @@ impl WorldTail {
                     convolution: if point_decoder {
                         Some(Dynamic::with_rate(
                             2,
-                            room.hrir.data.output_taps,
+                            decoder_taps,
                             room.quality.fft(),
                             room.profile.sample_rate,
                         )?)
@@ -707,19 +739,14 @@ impl WorldTail {
                         None
                     },
                     face: usize::MAX,
-                    filter: vec![
-                        0.;
-                        if point_decoder {
-                            room.hrir.data.output_taps * 2
-                        } else {
-                            0
-                        }
-                    ],
+                    filter: vec![0.; if point_decoder { decoder_taps * 2 } else { 0 }],
                     input: [0.; BLOCK],
                     output: [0.; BLOCK * 2],
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let pose_budget_cosine = libm::cos(room.quality.late_pose_degrees().to_radians());
+        let held_rotation = Rotation::new([0.; 3])?;
         let mut result = Self {
             group: Arc::new(Mutex::new(Decoders {
                 #[cfg(feature = "room-gpu-experiment")]
@@ -734,6 +761,8 @@ impl WorldTail {
                 room,
                 decoders,
                 orientation: [0.; 3],
+                held_rotation,
+                pose_budget_cosine,
                 initialized: false,
                 changed: false,
                 begin: false,
@@ -888,6 +917,19 @@ impl WorldTail {
         poses: &[[f32; 3]; BLOCK],
         output: &mut [f32],
     ) -> Result<()> {
+        self.render_world_at(0, current, current_frames, incoming, marks, poses, output)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_world_at(
+        &mut self,
+        start: u64,
+        current: &WorldTail,
+        current_frames: usize,
+        incoming: Option<&WorldTail>,
+        marks: &[bool; BLOCK],
+        poses: &[[f32; 3]; BLOCK],
+        output: &mut [f32],
+    ) -> Result<()> {
         let _profile = super::profile::Guard::new(super::profile::Stage::LateDecoder);
         // Never fall back to Rayon's global pool from a non-room thread.
         let in_pool = self.workers.in_pool();
@@ -910,22 +952,47 @@ impl WorldTail {
             room,
             decoders,
             orientation,
+            held_rotation,
+            pose_budget_cosine,
             initialized,
             segments,
             ..
         } = &mut *world;
-        // Same pose updates as one `update` per control mark.
+        let pose_limit = room.quality.late_pose_degrees();
+        let pose_period = room
+            .quality
+            .reflection_pose_frames_at(room.profile.sample_rate) as u64;
+        // Same pose updates as one `update` per control mark, with bounded hold in Light.
         segments.clear();
         for (i, pose) in poses.iter().enumerate() {
-            if i != 0 && !marks[i] {
+            let due = pose_period != 0 && (start + i as u64).is_multiple_of(pose_period);
+            if i != 0 && !marks[i] && !due {
                 continue;
             }
-            Rotation::new(*pose)?;
-            let changed = !*initialized || *orientation != *pose;
-            if changed {
-                *orientation = *pose;
-                *initialized = true;
-            }
+            let rotation = Rotation::new(*pose)?;
+            let changed = if pose_limit == 0. {
+                let changed = !*initialized || *orientation != *pose;
+                if changed {
+                    *orientation = *pose;
+                    *held_rotation = rotation;
+                    *initialized = true;
+                }
+                changed
+            } else {
+                let pending = !*initialized || *orientation != *pose;
+                let hold = *initialized
+                    && (!pending
+                        || (!due
+                            && rotation.difference_cosine(held_rotation) >= *pose_budget_cosine));
+                if !hold {
+                    *orientation = *pose;
+                    *held_rotation = rotation;
+                    *initialized = true;
+                    true
+                } else {
+                    false
+                }
+            };
             if i == 0 || changed {
                 if let Some(last) = segments.last_mut() {
                     last.end = i;
@@ -934,7 +1001,7 @@ impl WorldTail {
                     begin: i,
                     end: BLOCK,
                     changed,
-                    rotation: Rotation::new(*orientation)?,
+                    rotation: *held_rotation,
                 });
             }
         }
@@ -1098,7 +1165,7 @@ pub fn impulse(
     let wet_gain = [1.; BLOCK];
     let mut direct = [0.; BLOCK * 2];
     let mut early = [0.; BLOCK * 2];
-    let mut send = vec![0.; BLOCK * room.profile.field_inputs()];
+    let mut send = vec![0.; BLOCK * room.field_inputs];
     let mut late = [0.; BLOCK * 2];
     input[0] = 1.;
     for start in (0..frames).step_by(BLOCK) {

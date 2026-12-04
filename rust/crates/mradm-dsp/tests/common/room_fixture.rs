@@ -175,8 +175,8 @@ fn build_fixture(quality: Quality, collection: bool, rate: u32) -> Arc<PreparedS
         eq: vec![1., 0., 0., 0.05],
         propagation_phases: phases,
     });
-    let (length, _, _) = PreparedRoom::required_fft(&profile, &hrir).unwrap();
-    let bank = Arc::new(HrirBank::with_policy(hrir, length, quality.fft()).unwrap());
+    let (length, _, _) = PreparedRoom::required_fft_for_quality(&profile, &hrir, quality).unwrap();
+    let bank = Arc::new(HrirBank::with_quality(hrir, length, quality).unwrap());
     Arc::new(
         PreparedSet::new(Arc::new(
             PreparedRoom::with_quality(profile, bank, quality).unwrap(),

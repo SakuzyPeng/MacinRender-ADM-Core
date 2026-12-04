@@ -538,15 +538,7 @@ fn streaming(
         ("seconds", seconds.into()),
         ("sample_rate", rate.into()),
         ("room_prepared", prepared_report.clone()),
-        (
-            "quality",
-            if first.quality == Quality::Realtime {
-                "realtime"
-            } else {
-                "exact"
-            }
-            .into(),
-        ),
+        ("quality", first.quality.name().into()),
         ("source_ramps", options.moving.into()),
         ("volume", options.volume.into()),
     ]));
@@ -752,15 +744,7 @@ fn streaming(
             selected.as_ref().map_or("null".to_owned(), |s| s.name.clone()).into(),
         ),
         ("sources", sources.into()),
-        (
-            "quality",
-            if first.quality == Quality::Realtime {
-                "realtime"
-            } else {
-                "exact"
-            }
-            .into(),
-        ),
+        ("quality", first.quality.name().into()),
         ("source_ramps", options.moving.into()),
         ("requested_seconds", seconds.into()),
         ("sample_rate", rate.into()),
@@ -932,7 +916,8 @@ fn run() -> Result<bool, String> {
                 let quality = match value.as_str() {
                     "exact" => Quality::Exact,
                     "realtime" => Quality::Realtime,
-                    _ => return Err("quality must be exact or realtime".to_owned()),
+                    "light" => Quality::Light,
+                    _ => return Err("quality must be exact, realtime or light".to_owned()),
                 };
                 first.quality = quality;
                 next.quality = quality;

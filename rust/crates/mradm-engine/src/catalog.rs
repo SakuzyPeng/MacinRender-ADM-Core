@@ -291,6 +291,7 @@ pub fn room() -> Backend {
         qualities: vec![
             mode("exact", "精确", &["binaural"], &rates, true),
             mode("realtime", "实时", &["binaural"], &rates, true),
+            mode("light", "实时轻量", &["binaural"], &rates, true),
         ],
         ..Backend::default()
     }

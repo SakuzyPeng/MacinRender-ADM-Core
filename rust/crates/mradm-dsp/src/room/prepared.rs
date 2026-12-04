@@ -19,6 +19,11 @@ pub struct PreparedRoom {
     pub short_taps: usize,
     pub path_bucket_stride: usize,
     pub send_taps: usize,
+    pub band_taps: usize,
+    pub band_shift: usize,
+    pub field_inputs: usize,
+    pub late_taps: usize,
+    pub eq_scalar: Option<f32>,
     pub eq: Arc<LongFilters>,
     pub late: Vec<Arc<LongFilters>>,
     material: Vec<Complex32>,
@@ -52,11 +57,56 @@ impl PreparedRoom {
         }
         value
     }
+    fn effective_band_window(profile: &RoomProfile, quality: Quality) -> (usize, usize) {
+        if quality != Quality::Light {
+            return (profile.band_taps, 0);
+        }
+        let scale = (profile.sample_rate / super::SAMPLE_RATE).max(1) as usize;
+        let target_half = 48 * scale;
+        let avail = profile
+            .band_offset
+            .min(profile.band_taps.saturating_sub(1 + profile.band_offset));
+        if avail > target_half && 2 * target_half + 1 < profile.band_taps {
+            (2 * target_half + 1, profile.band_offset - target_half)
+        } else {
+            (profile.band_taps, 0)
+        }
+    }
+    fn band_window_weight(sample: usize, band_taps: usize, band_shift: usize) -> f64 {
+        if band_shift == 0 {
+            return 1.;
+        }
+        let half = band_taps / 2;
+        let flat = half / 2;
+        let dist = sample.abs_diff(half);
+        if dist <= flat {
+            1.
+        } else {
+            let u = ((dist - flat) as f64 / (half - flat).max(1) as f64).clamp(0., 1.);
+            0.5 * (1. + libm::cos(std::f64::consts::PI * u))
+        }
+    }
     pub fn required_fft(profile: &RoomProfile, hrir: &HrirData) -> Result<(usize, usize, usize)> {
+        Self::required_fft_for_quality(profile, hrir, Quality::Exact)
+    }
+    pub fn required_fft_for_quality(
+        profile: &RoomProfile,
+        hrir: &HrirData,
+        quality: Quality,
+    ) -> Result<(usize, usize, usize)> {
         super::validate_sample_rate(profile.sample_rate)?;
         if hrir.sample_rate != profile.sample_rate {
             return Err(Error::InvalidArgument("房间与 HRIR 处理采样率不一致"));
         }
+        let output_taps = HrirBank::effective_output_taps(hrir, quality);
+        Self::required_fft_with_taps(profile, output_taps, quality)
+    }
+    fn required_fft_with_taps(
+        profile: &RoomProfile,
+        hrir_output_taps: usize,
+        quality: Quality,
+    ) -> Result<(usize, usize, usize)> {
+        let (band_taps, band_shift) = Self::effective_band_window(profile, quality);
         let farthest = std::array::from_fn::<_, 3, _>(|i| {
             (profile.listener[i] - profile.clearance)
                 .max(profile.dimensions[i] - profile.clearance - profile.listener[i])
@@ -65,9 +115,9 @@ impl PreparedRoom {
         let arrival =
             (distance / profile.speed + profile.early_fade[1]) * f64::from(profile.sample_rate);
         let short_taps =
-            libm::ceil(arrival) as usize + hrir.output_taps + FRACTIONAL_TAPS + profile.band_taps
-                - 2
-                + profile.alignment_guard;
+            libm::ceil(arrival) as usize + hrir_output_taps + FRACTIONAL_TAPS + band_taps - 2
+                + profile.alignment_guard
+                + band_shift;
         let send_taps = libm::ceil(
             (distance / profile.speed + profile.late_predelay) * f64::from(profile.sample_rate),
         ) as usize
@@ -78,7 +128,7 @@ impl PreparedRoom {
         // propagation/material FIR and at most bucket_stride-1 local delay.
         // Absolute propagation delay is added after the inverse FFT, so its
         // size does not force every HRIR query to use a room-length transform.
-        let kernel_taps = hrir.output_taps + FRACTIONAL_TAPS + profile.band_taps - 2;
+        let kernel_taps = hrir_output_taps + FRACTIONAL_TAPS + band_taps - 2;
         let fft_length = (kernel_taps + super::BLOCK - 1).next_power_of_two();
         if fft_length > 32768 {
             return Err(Error::Unsupported(
@@ -101,13 +151,19 @@ impl PreparedRoom {
                 "Room and HRIR quality policies differ",
             ));
         }
-        let (fft_length, short_taps, send_taps) = Self::required_fft(&profile, &hrir.data)?;
+        super::validate_sample_rate(profile.sample_rate)?;
+        if hrir.data.sample_rate != profile.sample_rate {
+            return Err(Error::InvalidArgument("房间与 HRIR 处理采样率不一致"));
+        }
+        let (fft_length, short_taps, send_taps) =
+            Self::required_fft_with_taps(&profile, hrir.output_taps, quality)?;
         if hrir.fft_length != fft_length {
             return Err(Error::InvalidArgument(
                 "Room and HRIR prepared FFT sizes differ",
             ));
         }
-        let images = geometry::images(profile.reflection_order);
+        let (band_taps, band_shift) = Self::effective_band_window(&profile, quality);
+        let images = geometry::images(profile.reflection_order.min(quality.max_reflection_order()));
         let bins = fft_length / 2 + 1;
         let static_count = if profile.surfaces.is_some() {
             1
@@ -128,12 +184,14 @@ impl PreparedRoom {
                 }
             }
             time.fill(0.);
-            for (sample, destination) in time[..profile.band_taps].iter_mut().enumerate() {
+            for (sample, destination) in time[..band_taps].iter_mut().enumerate() {
                 let mut value = 0.;
+                let weight = Self::band_window_weight(sample, band_taps, band_shift);
                 for (band, gain) in band_gain.iter().enumerate() {
-                    value += profile.bands[band * profile.band_taps + sample] * f64::from(*gain);
+                    value += profile.bands[band * profile.band_taps + band_shift + sample]
+                        * f64::from(*gain);
                 }
-                *destination = value as f32;
+                *destination = (value * weight) as f32;
             }
             fft.forward(&time, &mut material[index * bins..(index + 1) * bins])?;
         }
@@ -142,11 +200,13 @@ impl PreparedRoom {
             band_basis.resize(8 * bins, Complex32::default());
             for (band, row) in band_basis.chunks_exact_mut(bins).enumerate() {
                 time.fill(0.);
-                for (out, &value) in time
+                let start = band * profile.band_taps + band_shift;
+                for (sample, (out, &value)) in time[..band_taps]
                     .iter_mut()
-                    .zip(&profile.bands[band * profile.band_taps..(band + 1) * profile.band_taps])
+                    .zip(&profile.bands[start..start + band_taps])
+                    .enumerate()
                 {
-                    *out = value as f32;
+                    *out = (value * Self::band_window_weight(sample, band_taps, band_shift)) as f32;
                 }
                 fft.forward(&time, row)?;
             }
@@ -156,38 +216,27 @@ impl PreparedRoom {
             &profile.propagation_phases,
             quality.fft(),
         )?;
-        let eq = LongFilters::with_policy(1, &profile.eq, quality.fft())?;
-        let mut late = Vec::new();
-        let inputs = profile.field_inputs();
-        let directions = profile.late_directions.len();
-        let scatter_taps = profile.early_scatter.len() / (inputs * directions);
-        let late_gain = (profile.late_energy / directions as f64).sqrt() as f32;
-        let mut mixed = vec![
-            0.;
-            if scatter_taps == 0 {
-                0
-            } else {
-                profile.late_taps
+        let scale = (profile.sample_rate / super::SAMPLE_RATE).max(1) as usize;
+        let eq_scalar = if quality == Quality::Light && profile.eq.len() == 1 {
+            Some(profile.eq[0])
+        } else {
+            None
+        };
+        let eq = if quality == Quality::Light && profile.eq.len() > 4096 * scale {
+            let max_eq = 4096 * scale;
+            let fade = 256 * scale;
+            let mut trimmed = profile.eq[..max_eq].to_vec();
+            for (i, v) in trimmed[max_eq - fade..].iter_mut().enumerate() {
+                let u = (i + 1) as f64 / fade as f64;
+                let w = 0.5 * (1. + libm::cos(std::f64::consts::PI * u));
+                *v = (f64::from(*v) * w) as f32;
             }
-        ];
-        for (i, direction) in profile.late.chunks_exact(profile.late_taps).enumerate() {
-            let impulse = if scatter_taps == 0 {
-                direction
-            } else {
-                for (out, v) in mixed.iter_mut().zip(direction) {
-                    *out = v * late_gain;
-                }
-                for (out, v) in mixed
-                    .iter_mut()
-                    .zip(&profile.early_scatter[i * scatter_taps..(i + 1) * scatter_taps])
-                {
-                    *out += v;
-                }
-                &mixed
-            };
-            late.push(LongFilters::with_policy(1, impulse, quality.fft())?);
-        }
-        let kernel_taps = hrir.data.output_taps + FRACTIONAL_TAPS + profile.band_taps - 2;
+            LongFilters::with_policy(1, &trimmed, quality.fft())?
+        } else {
+            LongFilters::with_policy(1, &profile.eq, quality.fft())?
+        };
+        let (late, field_inputs, late_taps) = Self::prepare_late(&profile, quality)?;
+        let kernel_taps = hrir.output_taps + FRACTIONAL_TAPS + band_taps - 2;
         let path_bucket_stride = (fft_length - kernel_taps + 1) / super::BLOCK * super::BLOCK;
         Ok(Self {
             quality,
@@ -199,6 +248,11 @@ impl PreparedRoom {
             short_taps,
             path_bucket_stride,
             send_taps,
+            band_taps,
+            band_shift,
+            field_inputs,
+            late_taps,
+            eq_scalar,
             eq,
             late,
             material,
@@ -207,18 +261,189 @@ impl PreparedRoom {
         })
     }
 
+    fn prepare_late(
+        profile: &RoomProfile,
+        quality: Quality,
+    ) -> Result<(Vec<Arc<LongFilters>>, usize, usize)> {
+        let inputs = profile.field_inputs();
+        let directions = profile.late_directions.len();
+        let scatter_taps = profile.early_scatter.len() / (inputs * directions);
+        let late_gain = (profile.late_energy / directions as f64).sqrt() as f32;
+        if quality != Quality::Light {
+            let mut late = Vec::with_capacity(inputs * directions);
+            let mut mixed = vec![
+                0.;
+                if scatter_taps == 0 {
+                    0
+                } else {
+                    profile.late_taps
+                }
+            ];
+            for (i, direction) in profile.late.chunks_exact(profile.late_taps).enumerate() {
+                let impulse = if scatter_taps == 0 {
+                    direction
+                } else {
+                    for (out, v) in mixed.iter_mut().zip(direction) {
+                        *out = v * late_gain;
+                    }
+                    for (out, v) in mixed
+                        .iter_mut()
+                        .zip(&profile.early_scatter[i * scatter_taps..(i + 1) * scatter_taps])
+                    {
+                        *out += v;
+                    }
+                    &mixed
+                };
+                late.push(LongFilters::with_policy(1, impulse, quality.fft())?);
+            }
+            return Ok((late, inputs, profile.late_taps));
+        }
+        // Light quality pre-mixes multi-anchor spatial fields into one shared
+        // directional field while preserving total reverberant and scatter energy.
+        let mut combined = vec![0f32; directions * profile.late_taps];
+        if inputs > 1 {
+            let inv = 1. / inputs as f64;
+            let mut target_late = 0f64;
+            let mut mean_late_e = 0f64;
+            for d in 0..directions {
+                let row = &mut combined[d * profile.late_taps..(d + 1) * profile.late_taps];
+                for (s, dst) in row.iter_mut().enumerate() {
+                    let mut sum = 0f64;
+                    for a in 0..inputs {
+                        let v =
+                            f64::from(profile.late[(a * directions + d) * profile.late_taps + s]);
+                        target_late += v * v;
+                        sum += v;
+                    }
+                    let m = sum * inv;
+                    mean_late_e += m * m;
+                    *dst = m as f32;
+                }
+            }
+            target_late *= inv;
+            let late_scale = (f64::from(late_gain)
+                * if mean_late_e > 1e-30 {
+                    (target_late / mean_late_e).sqrt()
+                } else {
+                    1.
+                }) as f32;
+            for v in &mut combined {
+                *v *= late_scale;
+            }
+            if scatter_taps > 0 {
+                let mut mean_scatter = vec![0f32; directions * scatter_taps];
+                let mut target_sc = 0f64;
+                let mut mean_sc_e = 0f64;
+                for d in 0..directions {
+                    let row = &mut mean_scatter[d * scatter_taps..(d + 1) * scatter_taps];
+                    for (s, dst) in row.iter_mut().enumerate() {
+                        let mut sum = 0f64;
+                        for a in 0..inputs {
+                            let v = f64::from(
+                                profile.early_scatter[(a * directions + d) * scatter_taps + s],
+                            );
+                            target_sc += v * v;
+                            sum += v;
+                        }
+                        let m = sum * inv;
+                        mean_sc_e += m * m;
+                        *dst = m as f32;
+                    }
+                }
+                target_sc *= inv;
+                let sc_scale = if mean_sc_e > 1e-30 {
+                    (target_sc / mean_sc_e).sqrt() as f32
+                } else {
+                    1.
+                };
+                for d in 0..directions {
+                    let dst =
+                        &mut combined[d * profile.late_taps..d * profile.late_taps + scatter_taps];
+                    let src = &mean_scatter[d * scatter_taps..(d + 1) * scatter_taps];
+                    for (out, &v) in dst.iter_mut().zip(src) {
+                        *out += v * sc_scale;
+                    }
+                }
+            }
+        } else {
+            combined.copy_from_slice(&profile.late);
+            if scatter_taps > 0 {
+                for d in 0..directions {
+                    let row = &mut combined[d * profile.late_taps..(d + 1) * profile.late_taps];
+                    for v in row.iter_mut() {
+                        *v *= late_gain;
+                    }
+                    for (out, &v) in row[..scatter_taps]
+                        .iter_mut()
+                        .zip(&profile.early_scatter[d * scatter_taps..(d + 1) * scatter_taps])
+                    {
+                        *out += v;
+                    }
+                }
+            }
+        }
+        // Trim sub--60 dB trailing tail when the room IR carries long near-silent padding.
+        let mut sample_energy = vec![0f64; profile.late_taps];
+        for row in combined.chunks_exact(profile.late_taps) {
+            for (e, &v) in sample_energy.iter_mut().zip(row) {
+                let x = f64::from(v);
+                *e += x * x;
+            }
+        }
+        let total_energy: f64 = sample_energy.iter().sum();
+        let mut effective_taps = profile.late_taps;
+        if total_energy > 0. && profile.late_taps > 2048 {
+            let threshold = total_energy * 1e-6;
+            let mut tail_sum = 0f64;
+            let mut cut = profile.late_taps;
+            while cut > super::BLOCK {
+                let next = tail_sum + sample_energy[cut - 1];
+                if next > threshold {
+                    break;
+                }
+                tail_sum = next;
+                cut -= 1;
+            }
+            let aligned = cut.div_ceil(super::BLOCK) * super::BLOCK;
+            if aligned < profile.late_taps {
+                effective_taps = aligned;
+                let fade = (profile.sample_rate as usize / 200)
+                    .min(effective_taps / 4)
+                    .max(1);
+                for row in combined.chunks_exact_mut(profile.late_taps) {
+                    for (i, v) in row[effective_taps - fade..effective_taps]
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        let u = (i + 1) as f64 / fade as f64;
+                        let w = 0.5 * (1. + libm::cos(std::f64::consts::PI * u));
+                        *v = (f64::from(*v) * w) as f32;
+                    }
+                }
+            }
+        }
+        let mut late = Vec::with_capacity(directions);
+        for row in combined.chunks_exact(profile.late_taps) {
+            late.push(LongFilters::with_policy(
+                1,
+                &row[..effective_taps],
+                quality.fft(),
+            )?);
+        }
+        Ok((late, 1, effective_taps))
+    }
+
     pub fn history_frames(&self) -> usize {
         self.eq.taps - 1
-            + (self.short_taps - 1).max(
-                self.send_taps - 1 + self.profile.late_taps - 1 + self.hrir.data.output_taps - 1,
-            )
+            + (self.short_taps - 1)
+                .max(self.send_taps - 1 + self.late_taps - 1 + self.decoder_hrir.output_taps - 1)
     }
     /// Exact preroll covers the stored FFT windows, not just mathematically
     /// nonzero FIR taps. Large-tail partition alignment is 2048 samples.
     pub fn preroll_frames(&self) -> usize {
         let short = self.short_taps.div_ceil(super::BLOCK) * super::BLOCK;
         let send = self.send_taps.div_ceil(super::BLOCK) * super::BLOCK;
-        let hrir = self.hrir.data.output_taps.div_ceil(super::BLOCK) * super::BLOCK;
+        let hrir = self.decoder_hrir.output_taps.div_ceil(super::BLOCK) * super::BLOCK;
         super::filter_fade(self.profile.sample_rate)
             + self
                 .quality
@@ -274,7 +499,7 @@ impl PreparedRoom {
         )
     }
     pub fn late_send_many(&self, sources: &[WeightedPosition], output: &mut [f32]) -> Result<()> {
-        if output.len() != self.send_taps * self.profile.field_inputs() {
+        if output.len() != self.send_taps * self.field_inputs {
             return Err(Error::InvalidArgument("Invalid late-send FIR buffer"));
         }
         output.fill(0.);
@@ -298,7 +523,7 @@ impl PreparedRoom {
                 1.
             };
             let start = integer + self.profile.alignment_guard + self.profile.band_offset;
-            if anchors.is_empty() {
+            if self.field_inputs == 1 {
                 for (value, k) in output[start..start + FRACTIONAL_TAPS]
                     .iter_mut()
                     .zip(kernel)
@@ -376,7 +601,7 @@ impl MaterialWork {
         if image.order == 0 {
             return &room.material[..bins];
         }
-        let key = if surfaces.uses_footprints() {
+        let key = if surfaces.uses_footprints() && room.quality != Quality::Light {
             MaterialKey::Footprint(
                 surfaces
                     .footprint_gains(
@@ -478,7 +703,11 @@ impl ResponseWork {
             direct_support: 1,
             early_support: 1,
             query_cache: None,
-            decoder: super::hrir::TimeQuery::new(room.decoder_hrir.clone())?,
+            decoder: super::hrir::TimeQuery::new(if room.quality == Quality::Light {
+                room.hrir.clone()
+            } else {
+                room.decoder_hrir.clone()
+            })?,
             cached_direct: None,
             cached_early: None,
             cached_paths: vec![
@@ -574,7 +803,10 @@ impl ResponseWork {
                 if (image.order == 0 && !fill_direct) || (image.order != 0 && !fill_early) {
                     continue;
                 }
-                let path = geometry::path(&room.profile, source.position, image);
+                let mut path = geometry::path(&room.profile, source.position, image);
+                if room.quality == Quality::Light && image.order > 0 && path.gain < 1e-3 {
+                    path.gain = 0.;
+                }
                 self.cached_paths[index] = path;
                 if path.gain == 0. {
                     continue;
@@ -582,7 +814,7 @@ impl ResponseWork {
                 let integer = libm::floor(path.samples);
                 let fraction = f64::from((path.samples - integer) as f32);
                 let (low, high, alpha) = room.propagation.rows(fraction);
-                let absolute = integer as usize + room.profile.alignment_guard;
+                let absolute = integer as usize + room.profile.alignment_guard + room.band_shift;
                 let start = (absolute % room.path_bucket_stride) as f64;
                 let gain = path.gain as f32 * source.weight;
                 let material = self.material_work.row(room, index, source.position);
@@ -604,19 +836,25 @@ impl ResponseWork {
         for source in sources {
             for index in images.clone() {
                 let image = room.images[index];
-                let path = if cache {
+                let mut path = if cache {
                     self.cached_paths[index]
                 } else {
                     geometry::path(&room.profile, source.position, image)
                 };
+                if !cache && room.quality == Quality::Light && image.order > 0 && path.gain < 1e-3 {
+                    path.gain = 0.;
+                }
                 if path.gain == 0. {
                     continue;
                 }
                 let direction = rotation.apply(path.direction);
                 // Preserve the direct radius arithmetic. Reflections use their
-                // complete virtual-source distance, not the last wall segment.
+                // complete virtual-source distance, except in Light quality
+                // where early reflections query the single reference layer.
                 let distance = if image.order == 0 {
                     Some(source.position.distance)
+                } else if room.quality == Quality::Light {
+                    None
                 } else {
                     room.hrir.data.collection.as_ref().map(|_| path.distance)
                 };
@@ -637,19 +875,17 @@ impl ResponseWork {
                         &mut self.query,
                     )?;
                 }
-                let bucket = (libm::floor(path.samples) as usize + room.profile.alignment_guard)
-                    / room.path_bucket_stride;
+                let absolute = libm::floor(path.samples) as usize
+                    + room.profile.alignment_guard
+                    + room.band_shift;
+                let bucket = absolute / room.path_bucket_stride;
                 if image.order == 0 {
                     self.direct_buckets[bucket] = true;
                 } else {
                     self.early_buckets[bucket] = true;
                 }
-                let support = libm::floor(path.samples) as usize
-                    + room.profile.alignment_guard
-                    + room.hrir.data.output_taps
-                    + FRACTIONAL_TAPS
-                    + room.profile.band_taps
-                    - 2;
+                let support =
+                    absolute + room.hrir.output_taps + FRACTIONAL_TAPS + room.band_taps - 2;
                 if image.order == 0 {
                     self.direct_support = self.direct_support.max(support);
                 } else {
@@ -678,7 +914,6 @@ impl ResponseWork {
                 let integer = libm::floor(path.samples);
                 let fraction = f64::from((path.samples - integer) as f32);
                 let (low, high, alpha) = room.propagation.rows(fraction);
-                let absolute = integer as usize + room.profile.alignment_guard;
                 let start = (absolute % room.path_bucket_stride) as f64;
                 let gain = path.gain as f32 * source.weight;
                 let material = self.material_work.row(room, index, source.position);
@@ -751,7 +986,9 @@ impl ResponseWork {
         previous_face: &mut usize,
         output: &mut [f32],
     ) -> Result<()> {
-        if room.hrir.data.output_taps * 2 != output.len() {
+        if output.len() != room.hrir.output_taps * 2
+            && output.len() != room.hrir.data.output_taps * 2
+        {
             return Err(Error::InvalidArgument("Invalid HRIR time buffer"));
         }
         self.decoder.query(direction, previous_face, output)
@@ -765,7 +1002,9 @@ impl ResponseWork {
         previous_face: &mut usize,
         output: &mut [f32],
     ) -> Result<()> {
-        if room.hrir.data.output_taps * 2 != output.len() {
+        if output.len() != room.hrir.output_taps * 2
+            && output.len() != room.hrir.data.output_taps * 2
+        {
             return Err(Error::InvalidArgument("Invalid HRIR time buffer"));
         }
         self.decoder

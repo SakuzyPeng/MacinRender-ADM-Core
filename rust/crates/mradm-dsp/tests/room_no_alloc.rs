@@ -52,7 +52,7 @@ fn regular_room_dsp_does_not_allocate_on_any_worker() {
     mark_audio_thread();
     mradm_dsp::room::set_worker_start_hook(mark_audio_thread);
 
-    for quality in [Quality::Realtime, Quality::Exact] {
+    for quality in [Quality::Light, Quality::Realtime, Quality::Exact] {
         for automatic in [false, true] {
             verify_quality(quality, false, 48000, automatic, false);
             verify_quality(quality, true, 48000, automatic, false);

@@ -94,7 +94,7 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let quality = if let Some(index) = arguments.iter().position(|v| v == "--quality") {
         let value = arguments
             .get(index + 1)
-            .ok_or("--quality needs exact or realtime")?
+            .ok_or("--quality needs exact, realtime or light")?
             .parse::<Quality>()?;
         arguments.drain(index..index + 2);
         value

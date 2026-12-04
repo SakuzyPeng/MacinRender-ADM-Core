@@ -316,8 +316,8 @@ fn render() -> Sub {
         opt("--room", Text, "Room package room.json (room-binaural)"),
         opt(
             "--room-quality",
-            Member(&["exact", "realtime"]),
-            "Room processing quality: exact (default), realtime",
+            Member(&["exact", "realtime", "light"]),
+            "Room processing quality: exact (default), realtime, light",
         )
         .needs("--room"),
         opt(
@@ -559,8 +559,8 @@ fn subcommands() -> Vec<Sub> {
                 .alias(&["--sofa"]),
                 opt(
                     "--quality",
-                    Member(&["exact", "realtime"]),
-                    "Room processing quality: exact (default), realtime",
+                    Member(&["exact", "realtime", "light"]),
+                    "Room processing quality: exact (default), realtime, light",
                 ),
             ],
         },
@@ -1258,6 +1258,7 @@ mod tests {
             ("room-check m --hrir a --sofa b", 114),
             ("room-check m --quality fast", 105),
             ("room-check --quality realtime m", 0),
+            ("room-check --quality light m", 0),
             ("__apac-encode", 106),
             ("__apac-encode --in a --out b --layout x --bitrate -1", 104),
             ("__apac-encode --in a --out b --layout x --drc maybe", 104),

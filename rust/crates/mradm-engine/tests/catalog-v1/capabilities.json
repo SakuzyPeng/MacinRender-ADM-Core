@@ -374,6 +374,18 @@
             96000
           ],
           "supports_realtime": true
+        },
+        {
+          "display_name": "实时轻量",
+          "id": "light",
+          "layouts": [
+            "binaural"
+          ],
+          "sample_rates": [
+            48000,
+            96000
+          ],
+          "supports_realtime": true
         }
       ],
       "renderer": "room-binaural",

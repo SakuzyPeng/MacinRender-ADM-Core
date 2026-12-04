@@ -304,7 +304,7 @@ fn synthetic() -> PathBuf {
 
 #[test]
 fn files_equal_their_streams_for_both_qualities() {
-    for quality in [0, 1] {
+    for quality in [0, 1, 2] {
         let case = Case {
             manifest: synthetic(),
             hrir: String::new(),
@@ -378,8 +378,13 @@ fn files_equal_their_streams_with_distance_and_sofa_sets() {
             "collection q1",
             case(&synthetic(), &collection, None, 0.5, 1),
         ),
+        (
+            "collection q2",
+            case(&synthetic(), &collection, None, 0.5, 2),
+        ),
         ("near q0", case(&near, &collection, None, 0.3, 0)),
         ("near q1", case(&near, &collection, None, 0.3, 1)),
+        ("near q2", case(&near, &collection, None, 0.3, 2)),
         (
             "collection far.sofa",
             case(
@@ -397,6 +402,10 @@ fn files_equal_their_streams_with_distance_and_sofa_sets() {
         (
             "simple.sofa q1",
             case(&stored, "", Some(sofa.join("simple.sofa")), 1.5, 1),
+        ),
+        (
+            "simple.sofa q2",
+            case(&stored, "", Some(sofa.join("simple.sofa")), 1.5, 2),
         ),
     ] {
         file_checks(&c, name);
