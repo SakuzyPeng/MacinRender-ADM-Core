@@ -200,44 +200,68 @@ impl FootprintMap {
         };
         let [w, h] = self.limits;
         let wall = [[0., 0.], [w, 0.], [w, h], [0., h]].map(transform);
-        std::array::from_fn(|band| {
+        let scale = [0, 1].map(|i| {
+            (along[i] * along[i] / (cosine * cosine) + along[1 - i] * along[1 - i]).sqrt()
+        });
+        let area = |vertices: [P; 4], radius: f64| {
+            let v = vertices.map(|p| [p[0] / radius, p[1] / radius]);
+            (0..4)
+                .map(|i| disk_triangle(v[i], v[(i + 1) % 4]))
+                .sum::<f64>()
+                .clamp(0., PI)
+        };
+        let mut radii = [0.; 8];
+        let mut bounds = [[0.; 2]; 8];
+        let mut totals = [0.; 8];
+        let mut gains = base.map(f64::from);
+        for band in 0..8 {
             let hz = (125u32 << band) as f64;
             let radius = (speed_distance / hz).sqrt();
+            radii[band] = radius;
             if radius <= 0. {
-                return base[band];
+                continue;
             }
-            let bounds = [0, 1].map(|i| {
-                radius
-                    * (along[i] * along[i] / (cosine * cosine) + along[1 - i] * along[1 - i]).sqrt()
-            });
-            let area = |vertices: [P; 4]| {
-                let v = vertices.map(|p| [p[0] / radius, p[1] / radius]);
-                (0..4)
-                    .map(|i| disk_triangle(v[i], v[(i + 1) % 4]))
-                    .sum::<f64>()
-                    .clamp(0., PI)
-            };
-            let total = if hit[0] >= bounds[0]
-                && w - hit[0] >= bounds[0]
-                && hit[1] >= bounds[1]
-                && h - hit[1] >= bounds[1]
-            {
-                PI
-            } else {
-                area(wall)
-            };
-            if total <= 0. {
-                return base[band];
-            }
-            let mut gain = f64::from(base[band]);
+            let b = [radius * scale[0], radius * scale[1]];
+            bounds[band] = b;
+            totals[band] =
+                if hit[0] >= b[0] && w - hit[0] >= b[0] && hit[1] >= b[1] && h - hit[1] >= b[1] {
+                    PI
+                } else {
+                    area(wall, radius)
+                };
+        }
+        let max_bounds = bounds[0];
+        if radii[0] > 0. {
             for c in &self.cells {
-                if (0..2).any(|i| hit[i] + bounds[i] <= c.lo[i] || hit[i] - bounds[i] >= c.hi[i]) {
+                // 125 Hz has the largest Fresnel radius; skip cells outside it for all 8 bands.
+                if hit[0] + max_bounds[0] <= c.lo[0]
+                    || hit[0] - max_bounds[0] >= c.hi[0]
+                    || hit[1] + max_bounds[1] <= c.lo[1]
+                    || hit[1] - max_bounds[1] >= c.hi[1]
+                {
                     continue;
                 }
-                let fraction = area(c.vertices.map(transform)) / total;
-                gain += fraction * f64::from(reflection[c.material as usize][band] - base[band]);
+                let transformed = c.vertices.map(transform);
+                let material = reflection[c.material as usize];
+                for band in 0..8 {
+                    let total = totals[band];
+                    if total <= 0. {
+                        continue;
+                    }
+                    let b = bounds[band];
+                    if band != 0
+                        && (hit[0] + b[0] <= c.lo[0]
+                            || hit[0] - b[0] >= c.hi[0]
+                            || hit[1] + b[1] <= c.lo[1]
+                            || hit[1] - b[1] >= c.hi[1])
+                    {
+                        continue;
+                    }
+                    let fraction = area(transformed, radii[band]) / total;
+                    gains[band] += fraction * f64::from(material[band] - base[band]);
+                }
             }
-            gain.clamp(0., 1.) as f32
-        })
+        }
+        gains.map(|g| g.clamp(0., 1.) as f32)
     }
 }

@@ -782,7 +782,7 @@ impl Voice {
         let memory = room.eq.taps - 1 + (room.short_taps - 1).max(room.send_taps - 1);
         if excitation && slot.world.iter().any(|v| *v != 0.) {
             if start >= self.until {
-                if room.quality == Quality::Light {
+                if room.quality.is_deferred() {
                     self.emitter
                         .stagger_eq(Quality::stagger_phase(slot.description.id))?;
                     self.emitter.reset_at(start as usize);
@@ -1361,7 +1361,7 @@ impl InstanceOutput {
             }
         }
         self.add_subwoofer_sends(group);
-        self.field.begin_field(&self.send)?;
+        self.field.begin_field_at(block.start, &self.send)?;
         self.process_lfe(group, &block)
     }
     #[cfg(feature = "room-gpu-experiment")]
@@ -1428,7 +1428,7 @@ impl InstanceOutput {
         drop(profile);
         self.add_subwoofer_sends(group);
         self.add_subwoofer_short(group);
-        self.field.begin_field(&self.send)?;
+        self.field.begin_field_at(block.start, &self.send)?;
         self.process_lfe(group, &block)?;
         for i in 0..BLOCK {
             for ear in 0..2 {

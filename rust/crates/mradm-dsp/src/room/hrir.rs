@@ -18,6 +18,8 @@ pub struct FractionalBank {
     planar: Option<PlanarBank>,
 }
 
+pub(crate) type PlanarRow<'a> = (&'a [f32], &'a [f32]);
+
 impl FractionalBank {
     pub(crate) fn fingerprint(&self) -> String {
         super::resources::hash_complex(&self.spectra)
@@ -76,6 +78,18 @@ impl FractionalBank {
             spectra,
             planar: None,
         })
+    }
+    pub(crate) fn enable_planar(&mut self) {
+        if self.planar.is_none() {
+            self.planar = Some(PlanarBank::new(&self.spectra, self.fft_length / 2 + 1));
+        }
+    }
+    pub(crate) fn planar_rows(&self, fraction: f64) -> Option<(PlanarRow<'_>, PlanarRow<'_>, f32)> {
+        let planar = self.planar.as_ref()?;
+        let position = fraction.clamp(0., 1.) * PHASES as f64;
+        let low = (position as usize).min(PHASES - 1);
+        let alpha = (position - low as f64) as f32;
+        Some((planar.row(low), planar.row(low + 1), alpha))
     }
     pub fn rows(&self, fraction: f64) -> (&[Complex32], &[Complex32], f32) {
         let position = fraction.clamp(0., 1.) * PHASES as f64;
@@ -732,6 +746,83 @@ impl HrirBank {
         Ok((self.triangles[selected].vertices, weights))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate_layer(
+        &self,
+        destination: (&mut [f32], &mut [f32]),
+        data: &HrirData,
+        spectra: &PlanarBank,
+        vertices: [usize; 3],
+        weights: [f64; 3],
+        radial: f64,
+        ear: usize,
+        delay: f64,
+    ) {
+        let make_term = |vertex: usize, weight: f64| {
+            let shift = delay - data.delays[vertices[vertex]][ear];
+            let integer = libm::floor(shift);
+            let fraction = shift - integer;
+            let position = fraction.clamp(0., 1.) * PHASES as f64;
+            let lo = (position as usize).min(PHASES - 1);
+            let alpha = (position - lo as f64) as f32;
+            let start = self.data.guard as f64 + integer - 40.;
+            super::spectral::VertexTerm {
+                source: spectra.row(vertices[vertex] * 2 + ear),
+                low: self.fractions.row(lo),
+                high: self.fractions.row(lo + 1),
+                phase: self
+                    .hrir_rotations
+                    .row((start as i64 - self.hrir_integer_min) as usize),
+                alpha,
+                weight: weight as f32,
+            }
+        };
+        if self.policy == FftPolicy::Native {
+            let w0 = weights[0] * radial;
+            let w1 = weights[1] * radial;
+            let w2 = weights[2] * radial;
+            if w0 > 0. && w1 > 0. && w2 > 0. {
+                super::spectral::aligned_add3_fma(
+                    destination,
+                    [make_term(0, w0), make_term(1, w1), make_term(2, w2)],
+                );
+                return;
+            }
+            for (vertex, weight) in [w0, w1, w2].into_iter().enumerate() {
+                if weight <= 0. {
+                    continue;
+                }
+                let term = make_term(vertex, weight);
+                super::spectral::aligned_add_fma(
+                    (destination.0, destination.1),
+                    term.source,
+                    term.low,
+                    term.high,
+                    term.phase,
+                    term.alpha,
+                    term.weight,
+                );
+            }
+            return;
+        }
+        for (vertex, &base_weight) in weights.iter().enumerate() {
+            let weight = base_weight * radial;
+            if weight <= 0. {
+                continue;
+            }
+            let term = make_term(vertex, weight);
+            super::spectral::aligned_add(
+                (destination.0, destination.1),
+                term.source,
+                term.low,
+                term.high,
+                term.phase,
+                term.alpha,
+                term.weight,
+            );
+        }
+    }
+
     /// Channel-major L/R spectrum, with the declared common interpolation guard.
     pub fn query(
         &self,
@@ -753,35 +844,16 @@ impl HrirBank {
                 delay += self.data.delays[vertices[vertex]][ear] * weights[vertex];
             }
             let destination = &mut output[ear * stride * 2..(ear + 1) * stride * 2];
-            for vertex in 0..3 {
-                if weights[vertex] <= 0. {
-                    continue;
-                }
-                let shift = delay - self.data.delays[vertices[vertex]][ear];
-                let integer = libm::floor(shift);
-                let fraction = shift - integer;
-                let position = fraction.clamp(0., 1.) * PHASES as f64;
-                let lo = (position as usize).min(PHASES - 1);
-                let alpha = (position - lo as f64) as f32;
-                let fractions = &self.fractions;
-                let low = fractions.row(lo);
-                let high = fractions.row(lo + 1);
-                let start = self.data.guard as f64 + integer - 40.;
-                let source = self.spectra.row(vertices[vertex] * 2 + ear);
-                let weight = weights[vertex] as f32;
-                let rotation = self
-                    .hrir_rotations
-                    .row((start as i64 - self.hrir_integer_min) as usize);
-                super::spectral::aligned_add(
-                    destination.split_at_mut(stride),
-                    source,
-                    low,
-                    high,
-                    rotation,
-                    alpha,
-                    weight,
-                );
-            }
+            self.accumulate_layer(
+                destination.split_at_mut(stride),
+                &self.data,
+                &self.spectra,
+                vertices,
+                weights,
+                1.,
+                ear,
+                delay,
+            );
             destination[stride] = 0.;
             destination[stride + bins - 1] = 0.;
         }
@@ -841,29 +913,16 @@ impl HrirBank {
                 }
                 let data = self.data.layer(index);
                 let spectra = self.radial_spectra[index].as_ref().unwrap_or(&self.spectra);
-                for vertex in 0..3 {
-                    let weight = weights[vertex] * radial;
-                    if weight <= 0. {
-                        continue;
-                    }
-                    let shift = delay - data.delays[vertices[vertex]][ear];
-                    let integer = libm::floor(shift);
-                    let fraction = shift - integer;
-                    let position = fraction.clamp(0., 1.) * PHASES as f64;
-                    let lo = (position as usize).min(PHASES - 1);
-                    let alpha = (position - lo as f64) as f32;
-                    let start = self.data.guard as f64 + integer - 40.;
-                    super::spectral::aligned_add(
-                        destination.split_at_mut(stride),
-                        spectra.row(vertices[vertex] * 2 + ear),
-                        self.fractions.row(lo),
-                        self.fractions.row(lo + 1),
-                        self.hrir_rotations
-                            .row((start as i64 - self.hrir_integer_min) as usize),
-                        alpha,
-                        weight as f32,
-                    );
-                }
+                self.accumulate_layer(
+                    destination.split_at_mut(stride),
+                    data,
+                    spectra,
+                    vertices,
+                    weights,
+                    radial,
+                    ear,
+                    delay,
+                );
             }
             destination[stride] = 0.;
             destination[stride + bins - 1] = 0.;
@@ -871,6 +930,9 @@ impl HrirBank {
         Ok(())
     }
 
+    pub(crate) fn integer_phases(&self) -> &[Complex32] {
+        &self.integer_phases
+    }
     pub fn stride(&self) -> usize {
         self.spectra.stride()
     }

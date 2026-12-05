@@ -258,13 +258,26 @@ impl Uniform {
         let bins = block + 1;
         for (channel, destination) in output.chunks_exact_mut(block).enumerate() {
             sum.fill(Complex32::default());
-            for part in 0..filters.used_partitions {
-                let history = (head + partitions - part) % partitions;
-                let x = &ring[history * bins..(history + 1) * bins];
-                let begin = (channel * filters.partitions + part) * bins;
-                let h = &filters.spectrum[begin..begin + bins];
-                for ((sum, x), h) in sum.iter_mut().zip(x).zip(h) {
-                    *sum += *x * *h;
+            if filters.policy == FftPolicy::Native {
+                let channel_begin = channel * filters.partitions * bins;
+                let channel_end = channel_begin + filters.used_partitions * bins;
+                super::spectral::accumulate_partitions_fma(
+                    sum,
+                    ring,
+                    head,
+                    partitions,
+                    &filters.spectrum[channel_begin..channel_end],
+                    filters.used_partitions,
+                );
+            } else {
+                for part in 0..filters.used_partitions {
+                    let history = (head + partitions - part) % partitions;
+                    let x = &ring[history * bins..(history + 1) * bins];
+                    let begin = (channel * filters.partitions + part) * bins;
+                    let h = &filters.spectrum[begin..begin + bins];
+                    for ((sum, x), h) in sum.iter_mut().zip(x).zip(h) {
+                        *sum += *x * *h;
+                    }
                 }
             }
             fft.inverse(sum, time)?;
@@ -718,55 +731,95 @@ pub struct Long {
     position: usize,
 }
 
-/// One world-field input feeds every directional FIR. Keep one FFT history
-/// instead of transforming and storing that same input for every direction.
-pub struct SharedLongHistory {
-    head: Uniform,
-    tail: Option<Uniform>,
+struct TailPhase {
+    initial_phase: usize,
+    tail: Uniform,
     collected: [f32; 2048],
     position: usize,
     rendered_position: usize,
     tail_due: bool,
 }
+
+/// One world-field input feeds every directional FIR. Keep one FFT history
+/// instead of transforming and storing that same input for every direction.
+/// Staggered mode keeps eight 256-frame-shifted tail histories so the 2048-frame
+/// long-tail FFT/MAC burst spreads evenly across every canonical block.
+pub struct SharedLongHistory {
+    head: Uniform,
+    phases: Vec<TailPhase>,
+}
 impl SharedLongHistory {
     #[cfg(feature = "room-gpu-experiment")]
     pub(crate) fn gpu_tail_row(&self) -> Option<&[Complex32]> {
-        self.tail.as_ref().filter(|_| self.tail_due).map(|tail| {
-            let begin = tail.head * 2049;
-            &tail.ring[begin..begin + 2049]
+        self.phases.first().filter(|p| p.tail_due).map(|phase| {
+            let begin = phase.tail.head * 2049;
+            &phase.tail.ring[begin..begin + 2049]
         })
+    }
+    #[cfg(feature = "room-gpu-experiment")]
+    pub(crate) fn disable_stagger(&mut self) {
+        self.phases.truncate(1);
+        if let Some(phase) = self.phases.first_mut() {
+            phase.initial_phase = 0;
+        }
+        self.reset();
     }
     pub fn new(filters: &LongFilters) -> Result<Self> {
+        Self::new_staggered(filters, false)
+    }
+    pub(crate) fn new_staggered(filters: &LongFilters, stagger: bool) -> Result<Self> {
+        let mut phases = Vec::new();
+        if let Some(tail_filters) = filters.tail.as_ref() {
+            let count = if stagger && filters.head.policy == FftPolicy::Native {
+                8
+            } else {
+                1
+            };
+            phases.reserve_exact(count);
+            for index in 0..count {
+                let initial_phase = index * super::BLOCK;
+                let mut phase = TailPhase {
+                    initial_phase,
+                    tail: Uniform::new(tail_filters)?,
+                    collected: [0.; 2048],
+                    position: initial_phase,
+                    rendered_position: initial_phase,
+                    tail_due: false,
+                };
+                super::touch_pages(&mut phase.collected);
+                phases.push(phase);
+            }
+        }
         Ok(Self {
             head: Uniform::new(&filters.head)?,
-            tail: filters.tail.as_ref().map(Uniform::new).transpose()?,
-            collected: [0.; 2048],
-            position: 0,
-            rendered_position: 0,
-            tail_due: false,
+            phases,
         })
     }
-    pub fn reset(&mut self) {
+    pub(crate) fn reset_at(&mut self, offset: usize) {
         self.head.reset();
-        if let Some(tail) = &mut self.tail {
-            tail.reset();
+        let block_offset = (offset / super::BLOCK) * super::BLOCK;
+        for phase in &mut self.phases {
+            phase.tail.reset();
+            phase.collected.fill(0.);
+            phase.position = (phase.initial_phase + block_offset) % 2048;
+            phase.rendered_position = phase.position;
+            phase.tail_due = false;
         }
-        self.collected.fill(0.);
-        self.position = 0;
-        self.rendered_position = 0;
-        self.tail_due = false;
+    }
+    pub fn reset(&mut self) {
+        self.reset_at(0);
     }
     pub fn begin(&mut self, input: &[f32]) -> Result<()> {
         self.head.push(input)?;
-        self.tail_due = false;
-        self.rendered_position = self.position;
-        if let Some(tail) = &mut self.tail {
-            self.collected[self.position..self.position + super::BLOCK].copy_from_slice(input);
-            self.position += super::BLOCK;
-            if self.position == 2048 {
-                tail.push(&self.collected)?;
-                self.tail_due = true;
-                self.position = 0;
+        for phase in &mut self.phases {
+            phase.tail_due = false;
+            phase.rendered_position = phase.position;
+            phase.collected[phase.position..phase.position + super::BLOCK].copy_from_slice(input);
+            phase.position += super::BLOCK;
+            if phase.position == 2048 {
+                phase.tail.push(&phase.collected)?;
+                phase.tail_due = true;
+                phase.position = 0;
             }
         }
         Ok(())
@@ -776,6 +829,7 @@ impl SharedLongHistory {
 pub struct LongReader {
     #[cfg(feature = "room-gpu-experiment")]
     gpu_tail: bool,
+    phase_index: usize,
     filters: Arc<LongFilters>,
     head: Uniform,
     tail: Option<Uniform>,
@@ -785,6 +839,7 @@ impl LongReader {
     #[cfg(feature = "room-gpu-experiment")]
     pub(crate) fn enable_gpu_tail(&mut self) {
         self.gpu_tail = true;
+        self.phase_index = 0;
     }
     #[cfg(feature = "room-gpu-experiment")]
     pub(crate) fn install_gpu_tail(&mut self, ready: &[f32]) -> Result<()> {
@@ -795,9 +850,17 @@ impl LongReader {
         Ok(())
     }
     pub fn new(filters: Arc<LongFilters>) -> Result<Self> {
+        Self::new_with_phase(filters, 0)
+    }
+    pub(crate) fn new_with_phase(filters: Arc<LongFilters>, phase_index: usize) -> Result<Self> {
         Ok(Self {
             #[cfg(feature = "room-gpu-experiment")]
             gpu_tail: false,
+            phase_index: if filters.tail.is_some() {
+                phase_index
+            } else {
+                0
+            },
             head: Uniform::workspace(&filters.head, false)?,
             tail: filters
                 .tail
@@ -821,16 +884,18 @@ impl LongReader {
     pub fn render(&mut self, history: &SharedLongHistory, output: &mut [f32]) -> Result<()> {
         self.head
             .render_shared(&self.filters.head, &history.head, output)?;
-        if let (Some(tail), Some(filters), Some(input)) =
-            (&mut self.tail, &self.filters.tail, &history.tail)
-        {
+        if let (Some(tail), Some(filters), Some(phase)) = (
+            &mut self.tail,
+            &self.filters.tail,
+            history.phases.get(self.phase_index),
+        ) {
             for (channel, out) in output
                 .as_chunks_mut::<{ super::BLOCK }>()
                 .0
                 .iter_mut()
                 .enumerate()
             {
-                let begin = channel * 2048 + history.rendered_position;
+                let begin = channel * 2048 + phase.rendered_position;
                 for (value, addition) in
                     out.iter_mut().zip(&self.ready[begin..begin + super::BLOCK])
                 {
@@ -838,13 +903,15 @@ impl LongReader {
                 }
             }
             #[cfg(feature = "room-gpu-experiment")]
-            let render_tail = history.tail_due && !self.gpu_tail;
+            let render_tail = phase.tail_due && !self.gpu_tail;
             #[cfg(not(feature = "room-gpu-experiment"))]
-            let render_tail = history.tail_due;
+            let render_tail = phase.tail_due;
             if render_tail {
-                tail.render_shared(filters, input, &mut self.ready)?;
+                tail.render_shared(filters, &phase.tail, &mut self.ready)?;
             }
-        } else if self.tail.is_some() != history.tail.is_some() {
+        } else if self.tail.is_some() != !history.phases.is_empty()
+            || (self.tail.is_some() && self.phase_index >= history.phases.len())
+        {
             return Err(Error::InvalidArgument(
                 "Incompatible shared room tail history",
             ));
@@ -895,7 +962,8 @@ impl Long {
         self.collected.fill(0.);
         self.ready.fill(0.);
         self.position = if self.tail.is_some() {
-            (self.initial_phase + offset) % 2048
+            let block_offset = (offset / super::BLOCK) * super::BLOCK;
+            (self.initial_phase + block_offset) % 2048
         } else {
             0
         };
@@ -1205,6 +1273,46 @@ mod tests {
                         y.map(f32::to_bits),
                         "taps={taps}, block={block}"
                     );
+                }
+            }
+        }
+    }
+    #[test]
+    fn staggered_shared_long_history_matches_exact_across_all_eight_phases() {
+        for taps in [2049, 10013] {
+            let filters_exact = LongFilters::prepare(1, &signal(taps, 19)).unwrap();
+            let filters_native =
+                LongFilters::with_policy(1, &signal(taps, 19), FftPolicy::Native).unwrap();
+            let mut ref_history = SharedLongHistory::new(&filters_exact).unwrap();
+            let mut ref_reader = LongReader::new(filters_exact).unwrap();
+            let mut stag_history = SharedLongHistory::new_staggered(&filters_native, true).unwrap();
+            let mut readers: Vec<_> = (0..8)
+                .map(|p| LongReader::new_with_phase(filters_native.clone(), p).unwrap())
+                .collect();
+            let mut expected = [0.; super::super::BLOCK];
+            let mut actual = [0.; super::super::BLOCK];
+            for block in 0..70 {
+                if block == 31 {
+                    let offset = block * super::super::BLOCK;
+                    ref_history.reset();
+                    ref_reader.reset();
+                    stag_history.reset_at(offset);
+                    for r in &mut readers {
+                        r.reset();
+                    }
+                }
+                let input = signal(super::super::BLOCK, block * 37);
+                ref_history.begin(&input).unwrap();
+                ref_reader.render(&ref_history, &mut expected).unwrap();
+                stag_history.begin(&input).unwrap();
+                for (phase, reader) in readers.iter_mut().enumerate() {
+                    reader.render(&stag_history, &mut actual).unwrap();
+                    for (i, (&e, &a)) in expected.iter().zip(&actual).enumerate() {
+                        assert!(
+                            (e - a).abs() < 2e-5,
+                            "taps={taps}, block={block}, phase={phase}, sample={i}: {e} vs {a}"
+                        );
+                    }
                 }
             }
         }

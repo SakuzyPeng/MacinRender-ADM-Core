@@ -522,6 +522,7 @@ struct Decoders {
     frames: usize,
     source: Vec<f32>,
     history: Vec<SharedLongHistory>,
+    history_anchored: bool,
     parallel: bool,
     kind: TailKind,
     segments: Vec<Segment>,
@@ -693,6 +694,7 @@ impl WorldTail {
                 pending: false,
                 reset: true,
             });
+            group.history[0].disable_stagger();
             for decoder in &mut group.decoders {
                 decoder.field[0].enable_gpu_tail();
             }
@@ -711,6 +713,7 @@ impl WorldTail {
     fn new_kind(room: Arc<PreparedRoom>, kind: TailKind) -> Result<Self> {
         let count = room.field_channels();
         let inputs = room.field_inputs;
+        let stagger = room.quality.is_deferred() && count >= 8;
         let decoder_taps = room.decoder_hrir.output_taps;
         let point_decoder = kind != TailKind::Field && room.early_channels() == 2;
         let decoders = (0..count)
@@ -727,8 +730,14 @@ impl WorldTail {
                         None
                     },
                     field: if kind != TailKind::Decoder {
+                        let phase = if stagger { index % 8 } else { 0 };
                         (0..inputs)
-                            .map(|i| LongReader::new(room.late[i * count + index].clone()))
+                            .map(|i| {
+                                LongReader::new_with_phase(
+                                    room.late[i * count + index].clone(),
+                                    phase,
+                                )
+                            })
                             .collect::<Result<_>>()?
                     } else {
                         Vec::new()
@@ -753,11 +762,12 @@ impl WorldTail {
                 gpu_late: None,
                 history: if kind != TailKind::Decoder {
                     (0..inputs)
-                        .map(|i| SharedLongHistory::new(&room.late[i * count]))
+                        .map(|i| SharedLongHistory::new_staggered(&room.late[i * count], stagger))
                         .collect::<Result<_>>()?
                 } else {
                     Vec::new()
                 },
+                history_anchored: false,
                 room,
                 decoders,
                 orientation: [0.; 3],
@@ -799,6 +809,7 @@ impl WorldTail {
         for history in &mut group.history {
             history.reset();
         }
+        group.history_anchored = false;
         group.changed = false;
         group.begin = false;
     }
@@ -865,6 +876,9 @@ impl WorldTail {
     /// Field kind: advance the shared input history for this block. Its
     /// directional FIRs are rendered by the decoder's `render_world` pass.
     pub fn begin_field(&mut self, input: &[f32]) -> Result<()> {
+        self.begin_field_at(0, input)
+    }
+    pub(crate) fn begin_field_at(&mut self, start: u64, input: &[f32]) -> Result<()> {
         let mut group = self.group.lock().unwrap();
         if group.kind != TailKind::Field || input.len() != group.source.len() {
             return Err(Error::InvalidArgument("Invalid room field buffers"));
@@ -898,6 +912,12 @@ impl WorldTail {
                 }
                 return Ok(());
             }
+        }
+        if !group.history_anchored {
+            for history in &mut group.history {
+                history.reset_at(start as usize);
+            }
+            group.history_anchored = true;
         }
         for (history, plane) in group.history.iter_mut().zip(input.as_chunks::<BLOCK>().0) {
             history.begin(plane)?;

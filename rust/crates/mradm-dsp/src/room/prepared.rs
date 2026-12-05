@@ -5,6 +5,7 @@ use super::{
     partition::LongFilters,
     quality::Quality,
     resources::{HrirData, RoomProfile},
+    spectral::PlanarBank,
 };
 use crate::{Complex32, Error, Result, fft::RealFft};
 use std::sync::Arc;
@@ -27,7 +28,9 @@ pub struct PreparedRoom {
     pub eq: Arc<LongFilters>,
     pub late: Vec<Arc<LongFilters>>,
     material: Vec<Complex32>,
+    material_planar: Option<PlanarBank>,
     band_basis: Vec<Complex32>,
+    band_basis_planar: Option<PlanarBank>,
     propagation: FractionalBank,
 }
 
@@ -216,13 +219,25 @@ impl PreparedRoom {
                 fft.forward(&time, row)?;
             }
         }
-        let propagation = FractionalBank::from_impulses_with_policy(
+        let mut propagation = FractionalBank::from_impulses_with_policy(
             fft_length,
             &profile.propagation_phases,
             quality.fft(),
         )?;
+        let (material_planar, band_basis_planar) = if quality.is_deferred() {
+            propagation.enable_planar();
+            let mp = Some(PlanarBank::new(&material, bins));
+            let bp = if band_basis.is_empty() {
+                None
+            } else {
+                Some(PlanarBank::new(&band_basis, bins))
+            };
+            (mp, bp)
+        } else {
+            (None, None)
+        };
         let scale = (profile.sample_rate / super::SAMPLE_RATE).max(1) as usize;
-        let eq_scalar = if quality == Quality::Light && profile.eq.len() == 1 {
+        let eq_scalar = if quality.is_deferred() && profile.eq.len() == 1 {
             Some(profile.eq[0])
         } else {
             None
@@ -261,7 +276,9 @@ impl PreparedRoom {
             eq,
             late,
             material,
+            material_planar,
             band_basis,
+            band_basis_planar,
             propagation,
         })
     }
@@ -565,6 +582,8 @@ enum MaterialKey {
 struct MaterialWork {
     keys: Vec<Option<MaterialKey>>,
     spectra: Vec<Complex32>,
+    planar: Vec<f32>,
+    stride: usize,
     next: usize,
 }
 impl MaterialWork {
@@ -574,11 +593,84 @@ impl MaterialWork {
         } else {
             0
         };
+        let stride = room.hrir.stride();
+        let use_planar = room.band_basis_planar.is_some();
         Self {
             keys: vec![None; slots],
-            spectra: vec![Complex32::default(); slots * (room.fft_length / 2 + 1)],
+            spectra: vec![
+                Complex32::default();
+                if use_planar {
+                    0
+                } else {
+                    slots * (room.fft_length / 2 + 1)
+                }
+            ],
+            planar: vec![0.; if use_planar { slots * stride * 2 } else { 0 }],
+            stride,
             next: 0,
         }
+    }
+    fn lookup_key(room: &PreparedRoom, index: usize, position: Position) -> Option<MaterialKey> {
+        let surfaces = room.profile.surfaces.as_ref()?;
+        let image = room.images[index];
+        if image.order == 0 {
+            return None;
+        }
+        Some(
+            if surfaces.uses_footprints() && room.quality != Quality::Light {
+                MaterialKey::Footprint(
+                    surfaces
+                        .footprint_gains(
+                            room.profile.dimensions,
+                            room.profile.listener,
+                            position,
+                            image,
+                            room.profile.speed,
+                        )
+                        .map(f32::to_bits),
+                )
+            } else {
+                MaterialKey::Materials(surfaces.key(
+                    room.profile.dimensions,
+                    room.profile.listener,
+                    position,
+                    image,
+                ))
+            },
+        )
+    }
+    fn row_planar<'a>(
+        &'a mut self,
+        room: &'a PreparedRoom,
+        index: usize,
+        position: Position,
+    ) -> (&'a [f32], &'a [f32]) {
+        let Some(key) = Self::lookup_key(room, index, position) else {
+            let planar = room.material_planar.as_ref().unwrap();
+            return planar.row(if room.profile.surfaces.is_some() {
+                0
+            } else {
+                index
+            });
+        };
+        let stride = self.stride;
+        let slot = if let Some(slot) = self.keys.iter().position(|stored| *stored == Some(key)) {
+            slot
+        } else {
+            let slot = self.next;
+            self.next = (slot + 1) % self.keys.len();
+            self.keys[slot] = Some(key);
+            let surfaces = room.profile.surfaces.as_ref().unwrap();
+            let gains = match key {
+                MaterialKey::Footprint(bits) => bits.map(f32::from_bits),
+                MaterialKey::Materials(ids) => surfaces.gains(&ids),
+            };
+            let basis = room.band_basis_planar.as_ref().unwrap();
+            let slice = &mut self.planar[slot * stride * 2..(slot + 1) * stride * 2];
+            super::spectral::combine_bands_fma(slice.split_at_mut(stride), basis, gains);
+            slot
+        };
+        self.planar[slot * stride * 2..(slot + 1) * stride * 2].split_at(stride)
     }
     fn row<'a>(
         &'a mut self,
@@ -587,33 +679,15 @@ impl MaterialWork {
         position: Position,
     ) -> &'a [Complex32] {
         let bins = room.fft_length / 2 + 1;
-        let Some(surfaces) = &room.profile.surfaces else {
-            return &room.material[index * bins..(index + 1) * bins];
+        let Some(key) = Self::lookup_key(room, index, position) else {
+            let row_idx = if room.profile.surfaces.is_some() {
+                0
+            } else {
+                index
+            };
+            return &room.material[row_idx * bins..(row_idx + 1) * bins];
         };
-        let image = room.images[index];
-        if image.order == 0 {
-            return &room.material[..bins];
-        }
-        let key = if surfaces.uses_footprints() && room.quality != Quality::Light {
-            MaterialKey::Footprint(
-                surfaces
-                    .footprint_gains(
-                        room.profile.dimensions,
-                        room.profile.listener,
-                        position,
-                        image,
-                        room.profile.speed,
-                    )
-                    .map(f32::to_bits),
-            )
-        } else {
-            MaterialKey::Materials(surfaces.key(
-                room.profile.dimensions,
-                room.profile.listener,
-                position,
-                image,
-            ))
-        };
+        let surfaces = room.profile.surfaces.as_ref().unwrap();
         let slot = if let Some(slot) = self.keys.iter().position(|stored| *stored == Some(key)) {
             slot
         } else {
@@ -659,6 +733,7 @@ pub struct ResponseWork {
     cached_early: Option<WeightedPosition>,
     cached_paths: Vec<geometry::Path>,
     cached_transfers: Vec<f32>,
+    transfer_scratch: Vec<f32>,
 }
 
 impl ResponseWork {
@@ -713,6 +788,7 @@ impl ResponseWork {
                 room.images.len()
             ],
             cached_transfers: vec![0.; room.images.len() * room.hrir.stride() * 2],
+            transfer_scratch: vec![0.; room.hrir.stride() * 2],
         };
         super::touch_pages(&mut result.query);
         super::touch_pages(&mut result.direct);
@@ -720,7 +796,9 @@ impl ResponseWork {
         super::touch_pages(&mut result.time);
         super::touch_pages(&mut result.impulse);
         super::touch_pages(&mut result.cached_transfers);
+        super::touch_pages(&mut result.transfer_scratch);
         super::touch_pages(&mut result.material_work.spectra);
+        super::touch_pages(&mut result.material_work.planar);
         Ok(result)
     }
 
@@ -806,17 +884,33 @@ impl ResponseWork {
                 }
                 let integer = libm::floor(path.samples);
                 let fraction = f64::from((path.samples - integer) as f32);
-                let (low, high, alpha) = room.propagation.rows(fraction);
                 let absolute = integer as usize + room.profile.alignment_guard + room.band_shift;
-                let start = (absolute % room.path_bucket_stride) as f64;
+                let start = absolute % room.path_bucket_stride;
                 let gain = path.gain as f32 * source.weight;
-                let material = self.material_work.row(room, index, source.position);
-                for band in 0..bins {
-                    let fractional = low[band] + (high[band] - low[band]) * alpha;
-                    let phase = room.hrir.integer_phase(start as i64, band);
-                    let value = ((fractional * phase) * material[band]) * gain;
-                    self.cached_transfers[index * stride * 2 + band] = value.re;
-                    self.cached_transfers[index * stride * 2 + stride + band] = value.im;
+                if let Some((low, high, alpha)) = room.propagation.planar_rows(fraction) {
+                    let material = self.material_work.row_planar(room, index, source.position);
+                    let dst =
+                        &mut self.cached_transfers[index * stride * 2..(index + 1) * stride * 2];
+                    super::spectral::fill_path_transfer_fma(
+                        dst.split_at_mut(stride),
+                        low,
+                        high,
+                        material,
+                        room.hrir.integer_phases(),
+                        start,
+                        alpha,
+                        gain,
+                    );
+                } else {
+                    let (low, high, alpha) = room.propagation.rows(fraction);
+                    let material = self.material_work.row(room, index, source.position);
+                    for band in 0..bins {
+                        let fractional = low[band] + (high[band] - low[band]) * alpha;
+                        let phase = room.hrir.integer_phase(start as i64, band);
+                        let value = ((fractional * phase) * material[band]) * gain;
+                        self.cached_transfers[index * stride * 2 + band] = value.re;
+                        self.cached_transfers[index * stride * 2 + stride + band] = value.im;
+                    }
                 }
             }
             if fill_direct {
@@ -894,7 +988,43 @@ impl ResponseWork {
                         [index * stride * 2..(index + 1) * stride * 2]
                         .split_at(stride);
                     for ear in 0..2 {
-                        super::spectral::product_add(
+                        let dst = destination
+                            [(bucket * 2 + ear) * stride * 2..(bucket * 2 + ear + 1) * stride * 2]
+                            .split_at_mut(stride);
+                        let src =
+                            self.query[ear * stride * 2..(ear + 1) * stride * 2].split_at(stride);
+                        if room.quality.is_deferred() {
+                            super::spectral::product_add_fma(dst, src, transfer);
+                        } else {
+                            super::spectral::product_add(dst, src, transfer);
+                        }
+                    }
+                    continue;
+                }
+                let integer = libm::floor(path.samples);
+                let fraction = f64::from((path.samples - integer) as f32);
+                let start = absolute % room.path_bucket_stride;
+                let gain = path.gain as f32 * source.weight;
+                let destination = if image.order == 0 {
+                    &mut self.direct
+                } else {
+                    &mut self.early
+                };
+                if let Some((low, high, alpha)) = room.propagation.planar_rows(fraction) {
+                    let material = self.material_work.row_planar(room, index, source.position);
+                    super::spectral::fill_path_transfer_fma(
+                        self.transfer_scratch.split_at_mut(stride),
+                        low,
+                        high,
+                        material,
+                        room.hrir.integer_phases(),
+                        start,
+                        alpha,
+                        gain,
+                    );
+                    let transfer = self.transfer_scratch.split_at(stride);
+                    for ear in 0..2 {
+                        super::spectral::product_add_fma(
                             destination[(bucket * 2 + ear) * stride * 2
                                 ..(bucket * 2 + ear + 1) * stride * 2]
                                 .split_at_mut(stride),
@@ -904,17 +1034,8 @@ impl ResponseWork {
                     }
                     continue;
                 }
-                let integer = libm::floor(path.samples);
-                let fraction = f64::from((path.samples - integer) as f32);
                 let (low, high, alpha) = room.propagation.rows(fraction);
-                let start = (absolute % room.path_bucket_stride) as f64;
-                let gain = path.gain as f32 * source.weight;
                 let material = self.material_work.row(room, index, source.position);
-                let destination = if image.order == 0 {
-                    &mut self.direct
-                } else {
-                    &mut self.early
-                };
                 for band in 0..bins {
                     let fractional = low[band] + (high[band] - low[band]) * alpha;
                     let rotation = room.hrir.integer_phase(start as i64, band);
