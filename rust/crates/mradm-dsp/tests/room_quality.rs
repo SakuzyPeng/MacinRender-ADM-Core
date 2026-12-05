@@ -1108,7 +1108,7 @@ fn spatial_late_trim_preserves_early_scatter_at_each_quality() {
     for row in profile.late.chunks_exact_mut(profile.late_taps) {
         row[1200] = 1.;
     }
-    for row in profile.early_scatter.chunks_exact_mut(16) {
+    for row in profile.early_scatter.as_chunks_mut::<16>().0 {
         row[8] = 0.5;
     }
     let package = Arc::new(Package::new(profile, root, Vec::new()));
