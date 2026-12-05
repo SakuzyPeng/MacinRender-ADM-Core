@@ -750,6 +750,10 @@ impl ResponseWork {
 
     pub fn new(room: &PreparedRoom) -> Result<Self> {
         let bins = room.fft_length / 2 + 1;
+        let transfer_len = room
+            .material_planar
+            .as_ref()
+            .map_or(0, |bank| bank.stride() * 2);
         let mut result = Self {
             material_work: MaterialWork::new(room),
             fft: RealFft::with_policy(room.fft_length, room.quality.fft())?,
@@ -788,7 +792,7 @@ impl ResponseWork {
                 room.images.len()
             ],
             cached_transfers: vec![0.; room.images.len() * room.hrir.stride() * 2],
-            transfer_scratch: vec![0.; room.hrir.stride() * 2],
+            transfer_scratch: vec![0.; transfer_len],
         };
         super::touch_pages(&mut result.query);
         super::touch_pages(&mut result.direct);
@@ -1123,5 +1127,29 @@ impl ResponseWork {
         }
         self.decoder
             .query_distance(direction, Some(distance), previous_face, output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::room::loading;
+
+    #[test]
+    fn transfer_scratch_is_allocated_only_for_planar_processing() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tests/fixtures/room/synthetic/room.json"
+        );
+        let package = loading::load_package(path.as_bytes()).unwrap();
+        for quality in [Quality::Exact, Quality::Realtime, Quality::Light] {
+            let set = loading::prepare(&package, &[], &[], None, quality).unwrap();
+            let work = ResponseWork::new(&set.room).unwrap();
+            if quality == Quality::Exact {
+                assert_eq!(work.transfer_scratch.capacity(), 0);
+            } else {
+                assert_eq!(work.transfer_scratch.len(), set.room.hrir.stride() * 2);
+            }
+        }
     }
 }
