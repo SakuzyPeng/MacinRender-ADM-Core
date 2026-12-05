@@ -948,6 +948,7 @@ impl Long {
     }
     /// Preparation-only zero prehistory offsets the long FFT boundaries, not
     /// the FIR's sample origin. The head and the 2048-frame tail offset stay put.
+    #[cfg(any(test, feature = "room-gpu-experiment"))]
     pub(crate) fn initialize_phase(&mut self, phase: usize) -> Result<()> {
         if self.filters.head.policy != FftPolicy::Native
             || phase >= 2048

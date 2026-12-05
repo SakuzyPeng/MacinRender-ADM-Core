@@ -782,13 +782,7 @@ impl Voice {
         let memory = room.eq.taps - 1 + (room.short_taps - 1).max(room.send_taps - 1);
         if excitation && slot.world.iter().any(|v| *v != 0.) {
             if start >= self.until {
-                if room.quality.is_deferred() {
-                    self.emitter
-                        .stagger_eq(Quality::stagger_phase(slot.description.id))?;
-                    self.emitter.reset_at(start as usize);
-                } else {
-                    self.emitter.reset();
-                }
+                self.emitter.reset_for_source(slot.description.id, start);
                 self.shape = None;
             }
             self.until = start + BLOCK as u64 + memory as u64;

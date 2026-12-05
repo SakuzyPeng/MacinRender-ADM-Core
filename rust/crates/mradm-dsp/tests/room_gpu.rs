@@ -591,3 +591,98 @@ fn staggered_long_eq_preserves_forks_reset_restart_and_complete_switch_tail() {
         assert_eq!(a.info().input_frames, b.info().input_frames);
     }
 }
+
+#[test]
+fn gpu_eq_tuning_uses_the_prepared_slot_phase_on_activation() {
+    use mradm_dsp::room::{BLOCK, partition::Long};
+    let _lock = TEST_LOCK.lock().unwrap();
+    let base = common::fixture_with_quality(Quality::Realtime);
+    let prepare = |eq| {
+        let mut profile = (*base.room.profile).clone();
+        profile.eq = eq;
+        let room = PreparedRoom::with_quality(
+            Arc::new(profile),
+            base.room.hrir.clone(),
+            Quality::Realtime,
+        )
+        .unwrap();
+        PreparedSet::new(Arc::new(room)).unwrap()
+    };
+    let unity = Arc::new(
+        prepare(vec![1.])
+            .with_gpu_experiment(Arc::new(ReferenceFactory))
+            .unwrap(),
+    );
+    let long = prepare(
+        (0..8192)
+            .map(|i| {
+                if i == 0 {
+                    0.5
+                } else {
+                    libm::cos(i as f64 * 0.037) as f32 * 0.0008
+                }
+            })
+            .collect(),
+    );
+    let descriptions = [1, 9].map(|id| RoomDescription {
+        id,
+        position: [0., 1., 0.],
+        ..Default::default()
+    });
+    for stagger in [false, true] {
+        let mut reference_eq = Long::new(long.room.eq.clone()).unwrap();
+        let mut filtered = [0.; BLOCK];
+        if stagger {
+            // The active source occupies slot one. One block of zero prehistory
+            // places the independent EQ on that slot's prepared FFT grid.
+            reference_eq.process(&[0.; BLOCK], &mut filtered).unwrap();
+        }
+        let configured = long
+            .with_gpu_experiment(Arc::new(ReferenceFactory))
+            .unwrap()
+            .with_gpu_tuning(stagger, 0)
+            .unwrap();
+        let mut test = Session::new(Arc::new(configured), 1.5, true, false).unwrap();
+        let mut reference = Session::new(unity.clone(), 1.5, true, false).unwrap();
+        test.configure(&descriptions).unwrap();
+        reference.configure(&descriptions).unwrap();
+        let mut peak = 0f32;
+        for block in 0..40 {
+            let mut input = [0.; BLOCK];
+            if block >= 3 {
+                for (i, sample) in input.iter_mut().enumerate() {
+                    *sample = (((block * BLOCK + i) * 31 % 991) as f32 - 495.) / 500.;
+                }
+                reference_eq.process(&input, &mut filtered).unwrap();
+            }
+            let mut actual = [0.; 2 * BLOCK];
+            let mut expected = [0.; 2 * BLOCK];
+            test.process(
+                BLOCK,
+                [None, Some(input.as_slice())].into_iter(),
+                &[],
+                &[],
+                &mut actual,
+            )
+            .unwrap();
+            reference
+                .process(
+                    BLOCK,
+                    [None, Some(filtered.as_slice())].into_iter(),
+                    &[],
+                    &[],
+                    &mut expected,
+                )
+                .unwrap();
+            assert!(
+                actual
+                    .iter()
+                    .zip(&expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "stagger={stagger}, block={block}"
+            );
+            peak = expected.iter().fold(peak, |peak, v| peak.max(v.abs()));
+        }
+        assert!(peak > 1e-3);
+    }
+}

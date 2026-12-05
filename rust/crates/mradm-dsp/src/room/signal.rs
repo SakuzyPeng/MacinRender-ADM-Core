@@ -102,6 +102,7 @@ impl Emitter {
             Dynamic::reader_at_rate(2, 1, self.room.quality.fft(), self.room.profile.sample_rate)?;
         Ok(())
     }
+    #[cfg(feature = "room-gpu-experiment")]
     pub(crate) fn stagger_eq(&mut self, phase: usize) -> Result<()> {
         self.direct_eq.initialize_phase(phase)?;
         self.wet_eq.initialize_phase(phase)
@@ -141,7 +142,22 @@ impl Emitter {
         self.reset_at(0);
     }
 
-    pub(crate) fn reset_at(&mut self, offset: usize) {
+    pub(crate) fn reset_for_source(&mut self, id: u64, start: u64) {
+        #[cfg(feature = "room-gpu-experiment")]
+        if self.gpu.is_some() {
+            // GPU EQ uses the slot phase configured during preparation.
+            self.reset();
+            return;
+        }
+        let offset = if self.room.quality.is_deferred() {
+            (start % 2048) as usize + super::quality::Quality::stagger_phase(id)
+        } else {
+            0
+        };
+        self.reset_at(offset);
+    }
+
+    fn reset_at(&mut self, offset: usize) {
         #[cfg(feature = "room-gpu-experiment")]
         if let Some(gpu) = &mut self.gpu {
             gpu.reset();
