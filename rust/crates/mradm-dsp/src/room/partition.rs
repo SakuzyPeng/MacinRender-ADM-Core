@@ -735,7 +735,6 @@ struct TailPhase {
     initial_phase: usize,
     tail: Uniform,
     collected: [f32; 2048],
-    position: usize,
     rendered_position: usize,
     tail_due: bool,
 }
@@ -747,6 +746,7 @@ struct TailPhase {
 pub struct SharedLongHistory {
     head: Uniform,
     phases: Vec<TailPhase>,
+    next_position: Option<usize>,
 }
 impl SharedLongHistory {
     #[cfg(feature = "room-gpu-experiment")]
@@ -782,7 +782,6 @@ impl SharedLongHistory {
                     initial_phase,
                     tail: Uniform::new(tail_filters)?,
                     collected: [0.; 2048],
-                    position: initial_phase,
                     rendered_position: initial_phase,
                     tail_due: false,
                 };
@@ -793,35 +792,43 @@ impl SharedLongHistory {
         Ok(Self {
             head: Uniform::new(&filters.head)?,
             phases,
+            next_position: None,
         })
     }
-    pub(crate) fn reset_at(&mut self, offset: usize) {
+    pub fn reset(&mut self) {
         self.head.reset();
-        let block_offset = (offset / super::BLOCK) * super::BLOCK;
+        self.next_position = None;
         for phase in &mut self.phases {
             phase.tail.reset();
             phase.collected.fill(0.);
-            phase.position = (phase.initial_phase + block_offset) % 2048;
-            phase.rendered_position = phase.position;
+            phase.rendered_position = phase.initial_phase;
             phase.tail_due = false;
         }
-    }
-    pub fn reset(&mut self) {
-        self.reset_at(0);
     }
     pub fn begin(&mut self, input: &[f32]) -> Result<()> {
+        self.begin_at(0, input)
+    }
+    pub(crate) fn begin_at(&mut self, start: u64, input: &[f32]) -> Result<()> {
         self.head.push(input)?;
+        // Exact starts its FFT grid at the first room block. Native can anchor that
+        // grid to the session clock. Both field entry points then advance the same grid.
+        let position = self
+            .next_position
+            .unwrap_or_else(|| match self.head.policy {
+                FftPolicy::Exact => 0,
+                FftPolicy::Native => (start % 2048) as usize / super::BLOCK * super::BLOCK,
+            });
         for phase in &mut self.phases {
-            phase.tail_due = false;
-            phase.rendered_position = phase.position;
-            phase.collected[phase.position..phase.position + super::BLOCK].copy_from_slice(input);
-            phase.position += super::BLOCK;
-            if phase.position == 2048 {
+            let begin = (phase.initial_phase + position) % 2048;
+            let end = begin + super::BLOCK;
+            phase.rendered_position = begin;
+            phase.collected[begin..end].copy_from_slice(input);
+            phase.tail_due = end == 2048;
+            if phase.tail_due {
                 phase.tail.push(&phase.collected)?;
-                phase.tail_due = true;
-                phase.position = 0;
             }
         }
+        self.next_position = Some((position + super::BLOCK) % 2048);
         Ok(())
     }
 }
@@ -1264,7 +1271,9 @@ mod tests {
                     }
                 }
                 let input = signal(super::super::BLOCK, block * 31);
-                history.begin(&input).unwrap();
+                history
+                    .begin_at((block * super::super::BLOCK) as u64, &input)
+                    .unwrap();
                 for (reader, reference) in readers.iter_mut().zip(&mut independent) {
                     reader.render(&history, &mut x).unwrap();
                     reference.process(&input, &mut y).unwrap();
@@ -1293,10 +1302,9 @@ mod tests {
             let mut actual = [0.; super::super::BLOCK];
             for block in 0..70 {
                 if block == 31 {
-                    let offset = block * super::super::BLOCK;
                     ref_history.reset();
                     ref_reader.reset();
-                    stag_history.reset_at(offset);
+                    stag_history.reset();
                     for r in &mut readers {
                         r.reset();
                     }
@@ -1304,8 +1312,14 @@ mod tests {
                 let input = signal(super::super::BLOCK, block * 37);
                 ref_history.begin(&input).unwrap();
                 ref_reader.render(&ref_history, &mut expected).unwrap();
-                stag_history.begin(&input).unwrap();
+                stag_history
+                    .begin_at((block * super::super::BLOCK) as u64, &input)
+                    .unwrap();
                 for (phase, reader) in readers.iter_mut().enumerate() {
+                    assert_eq!(
+                        stag_history.phases[phase].tail_due,
+                        (block + phase + 1).is_multiple_of(8)
+                    );
                     reader.render(&stag_history, &mut actual).unwrap();
                     for (i, (&e, &a)) in expected.iter().zip(&actual).enumerate() {
                         assert!(

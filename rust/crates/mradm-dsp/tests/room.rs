@@ -1048,8 +1048,59 @@ fn many_directions(base: &Arc<PreparedSet>, name: &str, absorption: f64) -> Arc<
         })
         .collect();
     profile.late_directions = directions;
-    let room = Arc::new(PreparedRoom::new(Arc::new(profile), base.room.hrir.clone()).unwrap());
+    let room = Arc::new(
+        PreparedRoom::with_quality(Arc::new(profile), base.room.hrir.clone(), base.room.quality)
+            .unwrap(),
+    );
     Arc::new(PreparedSet::new(room).unwrap())
+}
+
+#[test]
+fn switching_field_entry_points_preserves_pending_reflections() {
+    use mradm_dsp::room::signal::WorldTail;
+
+    for quality in [Quality::Exact, Quality::Realtime, Quality::Light] {
+        let base = common::fixture_with_quality(quality);
+        let room = many_directions(&base, "field-entry", 0.94).room.clone();
+        let mut reference = WorldTail::new_field(room.clone()).unwrap();
+        let mut field = WorldTail::new_field(room.clone()).unwrap();
+        let mut decoder = WorldTail::new_decoder(room.clone()).unwrap();
+        let mut expected = vec![0.; room.profile.late_directions.len() * BLOCK];
+        let mut actual = expected.clone();
+        let mut input = [0.; BLOCK];
+        input[BLOCK - 1] = 1.;
+        let mut tail_peak = 0f32;
+        for block in 0..12 {
+            reference.process_field(&input, &mut expected).unwrap();
+            if block == 1 {
+                field.begin_field(&input).unwrap();
+                decoder
+                    .render_world(
+                        &field,
+                        BLOCK,
+                        None,
+                        &[false; BLOCK],
+                        &[[0.; 3]; BLOCK],
+                        &mut [0.; 2 * BLOCK],
+                    )
+                    .unwrap();
+            } else {
+                field.process_field(&input, &mut actual).unwrap();
+                assert!(
+                    actual
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{quality:?} field histories differ at block {block}"
+                );
+                if block >= 8 {
+                    tail_peak = actual.iter().fold(tail_peak, |peak, v| peak.max(v.abs()));
+                }
+            }
+            input.fill(0.);
+        }
+        assert!(tail_peak > 1e-3, "{quality:?} late partition was silent");
+    }
 }
 
 #[test]

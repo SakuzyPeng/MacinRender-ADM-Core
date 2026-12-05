@@ -522,7 +522,6 @@ struct Decoders {
     frames: usize,
     source: Vec<f32>,
     history: Vec<SharedLongHistory>,
-    history_anchored: bool,
     parallel: bool,
     kind: TailKind,
     segments: Vec<Segment>,
@@ -767,7 +766,6 @@ impl WorldTail {
                 } else {
                     Vec::new()
                 },
-                history_anchored: false,
                 room,
                 decoders,
                 orientation: [0.; 3],
@@ -809,7 +807,6 @@ impl WorldTail {
         for history in &mut group.history {
             history.reset();
         }
-        group.history_anchored = false;
         group.changed = false;
         group.begin = false;
     }
@@ -913,14 +910,8 @@ impl WorldTail {
                 return Ok(());
             }
         }
-        if !group.history_anchored {
-            for history in &mut group.history {
-                history.reset_at(start as usize);
-            }
-            group.history_anchored = true;
-        }
         for (history, plane) in group.history.iter_mut().zip(input.as_chunks::<BLOCK>().0) {
-            history.begin(plane)?;
+            history.begin_at(start, plane)?;
         }
         Ok(())
     }
