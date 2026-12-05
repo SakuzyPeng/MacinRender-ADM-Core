@@ -77,7 +77,7 @@ C++ 使用 `RoomConfig::quality = RoomQuality::realtime`。C ABI v1.48 提供：
 - 检查：`adm_room_inspect_with_quality(context, config, quality, out_json)`；
 - Scene 流式渲染：`adm_create_scene_stream_with_room_quality(context, scene, room, quality, screen_json, out)`。
 
-原有入口仍为精确档位，`adm_room_config_t` 大小不变。C ABI v1.51 追加 `ADM_ROOM_QUALITY_LIGHT=2`（CLI `--room-quality light`、内部策略 `room-light-v1`），面向 96 kHz 多层个人 SOFA、多声源连续运动与空间分区房间的低负载实时监听，采用二阶早反射、短窗 HRIR／材质 FIR、多锚点晚场单场折叠、单位 EQ 旁路以及 42.67 ms 八相位解耦调度，同时保持直达声近场距离层、到达样点零偏移与 256 帧处理 FIFO（详见 [ADR 0020](../adr/0020-room-quality-tiers.md)）。`set_room`／`clear_room` 保留 options
+原有入口仍选择精确档位。C ABI v1.51 追加 `ADM_ROOM_QUALITY_LIGHT=2`（CLI `--room-quality light`、内部策略 `room-light-v1`），面向 96 kHz 多层个人 SOFA、多声源连续运动与空间分区房间的低负载实时监听，采用二阶早反射、短窗 HRIR／材质 FIR、多锚点晚场单场折叠、单位 EQ 旁路以及 42.67 ms 八相位解耦调度，同时保持直达声近场距离层、到达样点零偏移与 256 帧处理 FIFO（详见 [ADR 0020](../adr/0020-room-quality-tiers.md)）。`set_room`／`clear_room` 保留 options
 选定的档位。检查 JSON 报告 `quality`、`processing_policy`、`fft_policy`、`reflection_update_frames`、`reflection_pose_limit_degrees`／`reflection_pose_update_frames` 以及有效 FIR／声场输入规模字段；
 距离集合的 `hrtf_collection.early_interpolation` 在轻量档报告 `fixed-reference-layer`。
 状态 JSON 报告档位与几何周期。能力 JSON 用 `qualities` 列出三档，用 `modes` 列出房间模型。
@@ -100,6 +100,21 @@ C++ 使用 `RoomConfig::quality = RoomQuality::realtime`。C ABI v1.48 提供：
 逆变换后再加到绝对样本位置。参考包使用 2048 点查询 FFT、512 帧延时段；所有有效镜像路径
 仍参与计算。段内按声源采样与镜像编号累加，段间按延时段编号累加，明确固定 f32 舍入顺序。
 这一重排需要重新做三平台逐位回放，并以旧 BRIR 的 2e-4 门槛检查波形；不是能量裁剪。
+
+### 晚场电平
+
+`late_energy` 是房间包的标定能量。C ABI 1.52 的 `adm_room_config_t.late_level_db` 和 CLI 的
+`render --room-late-db`、`room-check --late-db` 接受 −30 至 +6 dB。每次设置都相对清单原值，恢复
+0 dB 时得到原有逐位输出。准备阶段在 ROOM 浮点环境中换算增益，各电平共享原包 FIR。修正只缩放晚场，
+直达声、镜像早反射和 `hybrid-shoebox-spatial-v1` 的早期散射沿用房间包的标定。
+检查 JSON 的 `late_level_db` 报告生效值，`room_hash` 标识原清单。同一包的不同电平各自缓存准备结果，
+在活动会话中切换电平时执行普通换房的交叉淡化。
+
+2026-12-01 用理想全向接收器在正前方 2.1 m 测量：校正参考包 v1 的直达与反射能量比
+（DRR）为宽带 +6.6 dB、1 kHz +6.4 dB，`treated-spatial-audition` 48 kHz 为 +5.7 dB、
+1 kHz +3.0 dB，两者 C50 约 +15 dB，按真实控制室标准并不偏湿。耳机上的虚拟房间缺少视觉线索，
+也不能借助对真实房间的适应，混响更易察觉；混音里已带混响的居中人声尤其明显。
+维护者试听时把晚场降低 3 或 6 dB 后混响感明显缓解，因此提供修正，缺省仍保持物理定标。
 
 ## 切换与时间线
 

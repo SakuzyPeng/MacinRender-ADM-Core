@@ -336,6 +336,12 @@ fn render() -> Sub {
             Float64(0.01, 100.0),
             "Explicit fixed room scale in m/unit; omitted uses automatic room mapping",
         ),
+        opt(
+            "--room-late-db",
+            Float64(-30.0, 6.0),
+            "Room late-field level in dB relative to the package (-30 to 6, default 0)",
+        )
+        .needs("--room"),
         opt("--semantic-policy", Text, "ADM semantic render policy JSON"),
         opt(
             "--write-semantic-report",
@@ -562,6 +568,11 @@ fn subcommands() -> Vec<Sub> {
                     "--quality",
                     Member(&["exact", "realtime", "light"]),
                     ROOM_QUALITY_HELP,
+                ),
+                opt(
+                    "--late-db",
+                    Float64(-30.0, 6.0),
+                    "Late-field level in dB relative to the package (-30 to 6, default 0)",
                 ),
             ],
         },
@@ -1234,6 +1245,12 @@ mod tests {
             ("render -i a --start -1", 105),
             ("render -o x.wav --room-quality realtime", 106),
             ("render -i a --room-quality realtime", 107),
+            ("render -i a --room-late-db -3", 107),
+            ("render -i a --room r --room-late-db -3", 0),
+            ("render -i a --room r --room-late-db 6.5", 105),
+            ("render -i a --room r --room-late-db -30.5", 105),
+            ("room-check m --late-db -6", 0),
+            ("room-check m --late-db 7", 105),
             ("render -i a --input-layout 5.1 --input-channels L", 108),
             ("render -i a extra", 109),
             ("render -i a --x --y", 109),

@@ -62,16 +62,19 @@ pub(crate) fn scope(call: &mut dyn FnMut() -> Result<()>) -> std::result::Result
     }
 }
 
+#[derive(Clone)]
 pub struct RoomProfileHandle {
     package: Arc<Package>,
-    json: CString,
+    json: Arc<std::ffi::CStr>,
 }
 impl RoomProfileHandle {
     /// Loads the room package at `path` (`mradm_room_profile_load`).
     pub fn load(path: &[u8]) -> Result<Box<Self>> {
         in_environment(|| {
             let package = Arc::new(loading::load_package(path)?);
-            let json = CString::new(package.manifest.clone()).map_err(|_| invalid())?;
+            let json = CString::new(package.manifest.as_ref())
+                .map_err(|_| invalid())?
+                .into();
             Ok(Box::new(Self { package, json }))
         })
     }
@@ -86,25 +89,24 @@ impl RoomProfileHandle {
         Arc::clone(&self.package)
     }
 
-    /// A second handle on the same loaded package (destroyed with `mradm_room_profile_destroy`);
-    /// `None` when out of memory.
+    /// Select a level without copying FIRs. Gain conversion runs when the room is prepared.
+    pub fn with_late_level(&self, db: f64) -> Result<Self> {
+        in_environment(|| {
+            Ok(Self {
+                package: self.package.with_late_level(db)?,
+                json: Arc::clone(&self.json),
+            })
+        })
+    }
+
+    /// A second handle on the same loaded package. Returns `None` on allocation failure.
     pub fn share(&self) -> Option<*mut RoomProfileHandle> {
-        let manifest = self.json.as_bytes_with_nul();
-        let mut json = Vec::new();
-        json.try_reserve_exact(manifest.len()).ok()?;
-        json.extend_from_slice(manifest);
-        let json = CString::from_vec_with_nul(json).ok()?;
         let layout = std::alloc::Layout::new::<RoomProfileHandle>();
         let handle = unsafe { std::alloc::alloc(layout) }.cast::<RoomProfileHandle>();
         if handle.is_null() {
             return None;
         }
-        unsafe {
-            handle.write(RoomProfileHandle {
-                package: Arc::clone(&self.package),
-                json,
-            })
-        };
+        unsafe { handle.write(self.clone()) };
         Some(handle)
     }
 }
@@ -158,6 +160,7 @@ pub(crate) fn description(
         "room_manifest_version": if room.profile.calibration.is_some() { 2 } else { 1 },
         "kind":room.profile.kind(),
         "id":room.profile.id,"name":room.profile.name,"room_hash":room.profile.identity,
+        "late_level_db":room.late_level_db,
         "quality":room.quality.name(),"processing_policy":room.quality.policy(),
         "reflection_update_frames":room.quality.reflection_frames_at(room.profile.sample_rate),
         "reflection_pose_limit_degrees":room.quality.reflection_pose_degrees(),

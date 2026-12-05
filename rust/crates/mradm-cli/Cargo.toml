@@ -15,3 +15,4 @@ mradm-scene = { path = "../mradm-scene" }
 [dev-dependencies]
 mradm-json = { path = "../mradm-json" }
 mradm-testkit = { path = "../mradm-testkit" }
+mradm-wav = { path = "../mradm-wav" }

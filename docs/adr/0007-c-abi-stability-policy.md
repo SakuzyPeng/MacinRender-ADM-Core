@@ -1,7 +1,7 @@
 # ADR 0007：C ABI 稳定性承诺与版本策略
 
-> 状态：已接受（已进入阶段 2，当前 ABI 为 stable v1.51）
-> 日期：2026-05-17（增量记录持续更新至 2026-12-04 的 v1.51）
+> 状态：已接受（已进入阶段 2，当前 ABI 为 stable v1.52）
+> 日期：2026-05-17（增量记录持续更新至 2026-12-04 的 v1.52）
 > 适用范围：`adm_c_api` 模块（`include/adm/c_api.h` 与 `src/adm_c_api/`），以及任何通过该 ABI 的下游绑定（GUI（图形用户界面）、Rust CLI、Python/Node/Swift 绑定）。`adm_core` 与 `adm_render*` 的 C++ 内部 API 不受本 ADR 约束。
 > 2026-10-16：[ADR 0021](0021-rust-primary-project.md) 保留本 ADR 的全部兼容规则；实现语言不属于承诺，`adm_c_api.cpp`、`noexcept` 与 CMake `SOVERSION` 等实现条款在 C ABI 迁移期改写。
 
@@ -92,6 +92,18 @@ C ABI 走 **两阶段稳定** 模型：
 - 修改 callback `adm_progress_cb` 形参或调用约定。
 - 修改宏 `ADM_API_VERSION_*` 的含义。
 - 删除导出函数（必须走 deprecation 流程，见下）。
+
+### v1.52（additive，房间晚场电平）
+
+- `adm_room_config_t` 在 v1.46 结构（64 位平台 32 字节、末尾无填充）之后追加 `double late_level_db`，
+  新结构为 40 字节。只有 `struct_size` 覆盖该字段时才读取；旧调用方传 32 得到 0 dB，
+  不读取调用方结构范围之外的字节。小于 32 仍拒绝。
+- 取值 [−30, 6] dB，相对房间包的 `late_energy`；非有限数及越界值返回 `INVALID_ARGUMENT`。
+  0 dB 与修正前逐位相同，门禁矩阵不变。只缩放晚场，直达、早反射与空间房间的早期散射不变。
+- 渲染选项、Scene 创建、Monitor／Scene 换房和检查都接受该字段。同一房间包换修正值按换房
+  交叉淡化；检查 JSON 追加 `late_level_db`，`room_hash` 仍为清单身份。
+- 函数签名与符号不变，`SOVERSION` 保持 1。语义与测量见
+  [实时房间渲染](../architecture/REALTIME_ROOM_RENDERING.md#晚场电平)。
 
 ### v1.51（additive，房间实时轻量档位）
 

@@ -588,7 +588,7 @@ struct Renderer {
 }
 
 struct RoomRequest {
-    profile: *const mradm_ffi::api::room::RoomProfileHandle,
+    profile: mradm_ffi::api::room::RoomProfileHandle,
     hrir: Vec<u8>,
     metres: f64,
     quality: u32,
@@ -714,9 +714,7 @@ impl Renderer {
                 reproduction: self.reproduction.unwrap_or(reference),
             },
             room: EngineRoomRequest {
-                package: room
-                    .and_then(|r| unsafe { r.profile.as_ref() })
-                    .map(mradm_ffi::api::room::RoomProfileHandle::package),
+                package: room.map(|r| r.profile.package()),
                 hrir: room.map_or(&[][..], |r| &r.hrir[..]),
                 metres: room.map_or(0.0, |r| r.metres),
                 quality: room.map_or(0, |r| r.quality),
@@ -1623,19 +1621,18 @@ pub(crate) unsafe fn switch_room(
             Err(Failure::Exception) => return INTERNAL,
         };
         let quality = room_status(&control).quality;
-        // SAFETY: `room::config` checked the room handle the caller passed.
-        let profile = unsafe { config.profile.as_ref() };
-        let revision = match switch_config(profile, config.hrir, config.metres, quality)
-            .and_then(|config| control.0.request(&config))
-        {
-            Ok(revision) => revision,
-            Err(e) => {
-                return match Error::new(e.code, &e.message, b"") {
-                    Ok(e) => fail(e),
-                    Err(_) => INTERNAL,
-                };
-            }
-        };
+        let revision =
+            match switch_config(Some(&config.profile), config.hrir, config.metres, quality)
+                .and_then(|config| control.0.request(&config))
+            {
+                Ok(revision) => revision,
+                Err(e) => {
+                    return match Error::new(e.code, &e.message, b"") {
+                        Ok(e) => fail(e),
+                        Err(_) => INTERNAL,
+                    };
+                }
+            };
         unsafe { *out_request = revision };
         OK
     }

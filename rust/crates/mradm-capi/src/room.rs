@@ -2,7 +2,7 @@
 //! `adm_room_inspect(_with_quality)`, on the room package and preparation of `mradm-ffi` (which
 //! hold the room floating-point environment), called directly (R2).
 use crate::context::adm_context_t;
-use crate::error::{Error, Failure, c_str, caught, clear, report, try_box};
+use crate::error::{Failure, c_str, caught, clear, report, try_box};
 use crate::guard;
 use crate::string;
 use mradm_dsp::room::screen::{RoomScreenGeometry, RoomScreens};
@@ -39,7 +39,12 @@ pub struct adm_room_config_t {
     pub(crate) room: *const adm_room_t,
     pub(crate) hrir_manifest: *const c_char,
     pub(crate) metres_per_unit: f64,
+    /// v1.52; read only when `struct_size` covers it, otherwise 0 dB.
+    pub(crate) late_level_db: f64,
 }
+
+/// The `struct_size` of a v1.46 caller, which ends at `metres_per_unit`.
+const ROOM_CONFIG_V1_46_SIZE: usize = std::mem::offset_of!(adm_room_config_t, late_level_db);
 
 /// `adm_room_quality_t`.
 const EXACT: i32 = 0;
@@ -98,7 +103,7 @@ pub unsafe extern "C" fn adm_room_manifest_json(room: *const adm_room_t) -> *con
 
 /// A validated `adm_room_config_t` (`to_room_config`).
 pub(crate) struct Config<'a> {
-    pub(crate) profile: *const RoomProfileHandle,
+    pub(crate) profile: RoomProfileHandle,
     pub(crate) hrir: &'a [u8],
     pub(crate) metres: f64,
 }
@@ -108,25 +113,42 @@ pub(crate) unsafe fn config<'a>(config: *const adm_room_config_t) -> Result<Conf
     let Some(header) = (unsafe { config.cast::<u32>().as_ref() }) else {
         return Err(invalid());
     };
-    if (*header as usize) < size_of::<adm_room_config_t>() {
+    let size = *header as usize;
+    if size < ROOM_CONFIG_V1_46_SIZE {
         return Err(invalid());
     }
-    let c = unsafe { &*config };
-    let metres = c.metres_per_unit;
-    let Some(room) = (unsafe { c.room.as_ref() }) else {
+    // SAFETY: the caller's struct covers every field up to `metres_per_unit`; the v1.52 field is
+    // read only when `struct_size` says it is there.
+    let (reserved, room, hrir_manifest, metres) = unsafe {
+        (
+            (*config).reserved,
+            (*config).room,
+            (*config).hrir_manifest,
+            (*config).metres_per_unit,
+        )
+    };
+    let late_db = if size >= size_of::<adm_room_config_t>() {
+        unsafe { (*config).late_level_db }
+    } else {
+        0.0
+    };
+    let Some(room) = (unsafe { room.as_ref() }) else {
         return Err(invalid());
     };
-    if c.reserved != 0 || !metres.is_finite() || (metres != 0.0 && metres < 0.01) || metres > 100.0
-    {
+    if reserved != 0 || !metres.is_finite() || (metres != 0.0 && metres < 0.01) || metres > 100.0 {
         return Err(invalid());
     }
-    let hrir = if c.hrir_manifest.is_null() {
+    let profile = unsafe { room.profile.as_ref() }
+        .ok_or_else(invalid)?
+        .with_late_level(late_db)
+        .map_err(|error| room_failure(&error))?;
+    let hrir = if hrir_manifest.is_null() {
         &[][..]
     } else {
-        unsafe { c_str(c.hrir_manifest) }
+        unsafe { c_str(hrir_manifest) }
     };
     Ok(Config {
-        profile: room.profile,
+        profile,
         hrir,
         metres,
     })
@@ -160,19 +182,14 @@ pub(crate) fn validate_screens(
 }
 
 /// `inspect_room`: the prepared room's JSON (no SOFA, no reuse).
-pub(crate) unsafe fn inspect(config: &Config<'_>, quality: i32) -> Result<Vec<u8>, Failure> {
-    let Some(profile) = (unsafe { config.profile.as_ref() }) else {
-        return Err(Error::new(1, "无效的房间配置".as_bytes(), ROOM)?.into());
-    };
-    let prepared = RoomPreparedHandle::prepare(
-        profile,
-        config.hrir,
-        b"",
-        None,
-        quality as u32,
-        config.metres,
-    )
-    .map_err(|error| room_failure(&error))?;
+pub(crate) fn inspect(
+    profile: &RoomProfileHandle,
+    hrir: &[u8],
+    metres: f64,
+    quality: i32,
+) -> Result<Vec<u8>, Failure> {
+    let prepared = RoomPreparedHandle::prepare(profile, hrir, b"", None, quality as u32, metres)
+        .map_err(|error| room_failure(&error))?;
     let json = prepared.description().to_bytes();
     let mut copy = Vec::new();
     copy.try_reserve_exact(json.len())
@@ -209,7 +226,12 @@ pub unsafe extern "C" fn adm_room_inspect_with_quality(
             Ok(converted) => converted,
             Err(failure) => return report(context, failure, None),
         };
-        let json = match inspect(&converted, quality) {
+        let json = match inspect(
+            &converted.profile,
+            converted.hrir,
+            converted.metres,
+            quality,
+        ) {
             Ok(json) => json,
             Err(failure) => return report(context, failure, None),
         };
@@ -271,8 +293,12 @@ mod tests {
 
     #[test]
     fn invalid_configs_are_rejected_before_any_read() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tests/fixtures/room/synthetic/room.json"
+        );
         let room = adm_room_t {
-            profile: ptr::null_mut(),
+            profile: Box::into_raw(RoomProfileHandle::load(path.as_bytes()).unwrap()),
         };
         let valid = adm_room_config_t {
             struct_size: size_of::<adm_room_config_t>() as u32,
@@ -280,6 +306,7 @@ mod tests {
             room: &room,
             hrir_manifest: ptr::null(),
             metres_per_unit: 0.0,
+            late_level_db: 0.0,
         };
         let check = |c: &adm_room_config_t| {
             unsafe { config(c) }.map(|c| c.metres).map_err(|e| match e {
@@ -309,6 +336,22 @@ mod tests {
             }),
             Err(1)
         );
+        // v1.46 callers end at metres_per_unit; the v1.52 level must not be read.
+        assert_eq!(
+            check(&adm_room_config_t {
+                struct_size: 32,
+                late_level_db: f64::NAN,
+                ..valid
+            }),
+            Ok(0.0)
+        );
+        for late in [6.5, -30.5, f64::NAN, f64::NEG_INFINITY] {
+            let c = adm_room_config_t {
+                late_level_db: late,
+                ..valid
+            };
+            assert_eq!(check(&c), Err(1), "{late}");
+        }
         assert_eq!(
             check(&adm_room_config_t {
                 reserved: 1,
@@ -324,7 +367,6 @@ mod tests {
             Err(1)
         );
         assert!(unsafe { config(ptr::null()) }.is_err());
-        std::mem::forget(room);
     }
 
     #[test]

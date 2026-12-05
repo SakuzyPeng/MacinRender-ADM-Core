@@ -24,6 +24,8 @@ pub struct PreparedRoom {
     pub band_shift: usize,
     pub field_inputs: usize,
     pub late_taps: usize,
+    pub late_level_db: f64,
+    late_gain: f32,
     pub eq_scalar: Option<f32>,
     pub eq: Arc<LongFilters>,
     pub late: Vec<Arc<LongFilters>>,
@@ -149,6 +151,15 @@ impl PreparedRoom {
         hrir: Arc<HrirBank>,
         quality: Quality,
     ) -> Result<Self> {
+        Self::with_late_level(profile, hrir, quality, 0.)
+    }
+
+    pub(super) fn with_late_level(
+        profile: Arc<RoomProfile>,
+        hrir: Arc<HrirBank>,
+        quality: Quality,
+        late_level_db: f64,
+    ) -> Result<Self> {
         if hrir.quality != quality || hrir.policy != quality.fft() {
             return Err(Error::InvalidArgument(
                 "Room and HRIR quality policies differ",
@@ -255,7 +266,15 @@ impl PreparedRoom {
         } else {
             LongFilters::with_policy(1, &profile.eq, quality.fft())?
         };
-        let (late, field_inputs, late_taps) = Self::prepare_late(&profile, quality)?;
+        // A zero trim follows the manifest arithmetic exactly. Spatial rooms apply the gain
+        // before adding early scatter; unanchored rooms apply it on the source send.
+        let late_energy = if late_level_db == 0. {
+            profile.late_energy
+        } else {
+            profile.late_energy * libm::pow(10., late_level_db / 10.)
+        };
+        let late_gain = (late_energy / profile.late_directions.len() as f64).sqrt() as f32;
+        let (late, field_inputs, late_taps) = Self::prepare_late(&profile, quality, late_gain)?;
         let kernel_taps = hrir.output_taps + FRACTIONAL_TAPS + band_taps - 2;
         let path_bucket_stride = (fft_length - kernel_taps + 1) / super::BLOCK * super::BLOCK;
         Ok(Self {
@@ -272,6 +291,8 @@ impl PreparedRoom {
             band_shift,
             field_inputs,
             late_taps,
+            late_level_db,
+            late_gain,
             eq_scalar,
             eq,
             late,
@@ -281,6 +302,11 @@ impl PreparedRoom {
             band_basis_planar,
             propagation,
         })
+    }
+
+    pub(super) fn same_acoustics(&self, other: &Self) -> bool {
+        self.profile.identity == other.profile.identity
+            && self.late_level_db.to_bits() == other.late_level_db.to_bits()
     }
 
     /// Collapse anchor-major FIRs to one field with the mean anchor energy.
@@ -325,11 +351,11 @@ impl PreparedRoom {
     fn prepare_late(
         profile: &RoomProfile,
         quality: Quality,
+        late_gain: f32,
     ) -> Result<(Vec<Arc<LongFilters>>, usize, usize)> {
         let inputs = profile.field_inputs();
         let directions = profile.late_directions.len();
         let scatter_taps = profile.early_scatter.len() / (inputs * directions);
-        let late_gain = (profile.late_energy / directions as f64).sqrt() as f32;
         if quality != Quality::Light {
             let mut late = Vec::with_capacity(inputs * directions);
             let mut mixed = vec![
@@ -528,7 +554,7 @@ impl PreparedRoom {
             let mut kernel = [0.; FRACTIONAL_TAPS];
             self.propagation_kernel(f64::from((time - integer as f64) as f32), true, &mut kernel);
             let gain = if anchors.is_empty() {
-                (self.profile.late_energy / self.profile.late_directions.len() as f64).sqrt() as f32
+                self.late_gain
             } else {
                 1.
             };

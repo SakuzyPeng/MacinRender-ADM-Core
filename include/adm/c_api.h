@@ -206,7 +206,7 @@
 /* ── Version macros ──────────────────────────────────────────────────────── */
 
 #define ADM_API_VERSION_MAJOR 1
-#define ADM_API_VERSION_MINOR 51
+#define ADM_API_VERSION_MINOR 52
 #define ADM_API_VERSION_PATCH 0
 #define ADM_API_VERSION ((ADM_API_VERSION_MAJOR * 10000) + (ADM_API_VERSION_MINOR * 100) + ADM_API_VERSION_PATCH)
 
@@ -1934,6 +1934,7 @@ typedef struct adm_room_config_t {
     const adm_room_t* room;
     const char* hrir_manifest; /* UTF-8 SOFA, HRIR or collection directory/index; NULL uses SOFA/package default */
     double metres_per_unit;    /* 0: automatic room mapping (default); [0.01, 100]: fixed metres/unit */
+    double late_level_db;      /* v1.52: [-30, 6] dB relative to package late_energy; 0 when omitted by struct_size. */
 } adm_room_config_t;
 
 adm_error_code_t adm_room_load(adm_context_t* context, const char* manifest, adm_room_t** out) ADM_API_NOEXCEPT;
@@ -1964,8 +1965,7 @@ adm_error_code_t adm_create_scene_stream_with_room_ex(adm_context_t* context,
                                                       const adm_room_config_t* room,
                                                       const char* screen_json,
                                                       adm_scene_stream_t** out) ADM_API_NOEXCEPT;
-/* Quality is copied into options and survives setting/clearing the room config.
- * The legacy room POD and all nested Scene POD layouts remain unchanged. */
+/* Setting or clearing the room config preserves the quality selected in the options. */
 adm_error_code_t adm_render_options_set_room_quality(adm_render_options_t* options,
                                                      adm_room_quality_t quality) ADM_API_NOEXCEPT;
 adm_error_code_t adm_room_inspect_with_quality(adm_context_t* context,

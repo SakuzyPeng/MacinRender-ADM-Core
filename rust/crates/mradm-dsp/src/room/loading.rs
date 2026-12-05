@@ -65,19 +65,43 @@ pub fn path(bytes: &[u8]) -> Result<PathBuf> {
 pub struct Package {
     pub profile: Arc<RoomProfile>,
     pub root: PathBuf,
-    pub manifest: Vec<u8>,
+    pub manifest: Arc<[u8]>,
+    late_level_db: f64,
+}
+
+impl Package {
+    pub fn new(profile: RoomProfile, root: PathBuf, manifest: Vec<u8>) -> Self {
+        Self {
+            profile: Arc::new(profile),
+            root,
+            manifest: manifest.into(),
+            late_level_db: 0.,
+        }
+    }
+
+    /// Select an absolute trim relative to the manifest. All FIRs stay shared with the loaded profile.
+    pub fn with_late_level(self: &Arc<Self>, db: f64) -> Result<Arc<Self>> {
+        if !db.is_finite() || !(-30.0..=6.0).contains(&db) {
+            return Err(Error::InvalidArgument("Invalid room late level"));
+        }
+        if db == self.late_level_db {
+            return Ok(Arc::clone(self));
+        }
+        Ok(Arc::new(Self {
+            profile: Arc::clone(&self.profile),
+            root: self.root.clone(),
+            manifest: Arc::clone(&self.manifest),
+            late_level_db: if db == 0. { 0. } else { db },
+        }))
+    }
 }
 
 pub fn load_package(name: &[u8]) -> Result<Package> {
     let path = path(name)?;
     let root = path.parent().unwrap_or(Path::new(".")).to_owned();
     let manifest = bounded_read(&path, None, 1024 * 1024)?;
-    let profile = Arc::new(RoomProfile::parse(&manifest, |n, s| array(&root, n, s))?);
-    Ok(Package {
-        profile,
-        root,
-        manifest,
-    })
+    let profile = RoomProfile::parse(&manifest, |n, s| array(&root, n, s))?;
+    Ok(Package::new(profile, root, manifest))
 }
 
 // Preparation-only cache: live sessions own the data. No disk cache or Python
@@ -201,7 +225,8 @@ pub(crate) fn hrir_binding_identity(data: &HrirData) -> Result<Option<String>> {
 
 /// The prepared room of `package` at `quality`. `reuse` pins the existing listener HRIR across a
 /// room change. An empty `hrir` with a nonempty `sofa` prepares the SOFA natively; otherwise the
-/// HRIR (by default the package's) loads, and a supplied SOFA must be its source.
+/// HRIR (by default the package's) loads, and a supplied SOFA must be its source. The cache key
+/// includes the selected late trim (`Package::with_late_level`).
 pub fn prepare(
     package: &Package,
     hrir: &[u8],
@@ -238,7 +263,7 @@ pub fn prepare(
     }
     let (length, _, _) = PreparedRoom::required_fft_for_quality(profile, &data, quality)?;
     type Cache = std::collections::BTreeMap<
-        (String, String, Option<String>, usize, Quality),
+        (String, u64, String, Option<String>, usize, Quality),
         std::sync::Weak<PreparedSet>,
     >;
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
@@ -246,6 +271,7 @@ pub fn prepare(
     // and file sessions without keeping inactive rooms alive or touching DSP locks.
     let key = (
         profile.identity.clone(),
+        package.late_level_db.to_bits(),
         data.identity.clone(),
         hrir_binding_identity(&data)?,
         length,
@@ -268,7 +294,12 @@ pub fn prepare(
         }
         _ => Arc::new(HrirBank::with_quality(data, length, quality)?),
     };
-    let room = Arc::new(PreparedRoom::with_quality(profile.clone(), bank, quality)?);
+    let room = Arc::new(PreparedRoom::with_late_level(
+        profile.clone(),
+        bank,
+        quality,
+        package.late_level_db,
+    )?);
     let prepared = Arc::new(PreparedSet::new(room)?);
     let mut entries = cache
         .lock()

@@ -859,7 +859,7 @@ pub unsafe extern "C" fn adm_render_options_set_room(
             Ok(converted) => converted,
             Err(failure) => return room::failure_code(failure),
         };
-        let Some(profile) = (unsafe { &*converted.profile }).share() else {
+        let Some(profile) = converted.profile.share() else {
             return guard::INTERNAL;
         };
         let hrir = match concat(&[converted.hrir]) {

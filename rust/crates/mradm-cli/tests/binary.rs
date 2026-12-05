@@ -303,6 +303,7 @@ fn render_help_documents_every_option() {
             "realtime (full acoustics, higher load)",
             "light (simplified reflections and reverb, lower load)",
             "--iamf-layers",
+            "--room-late-db",
             "--input-layout",
             "--input-channels",
             "L/FL=+30deg left",
@@ -792,4 +793,72 @@ fn room_check_prints_a_json_report_and_reports_failures() {
     assert_eq!(stdout.trim_end(), "[error] Cannot inspect room resource");
     assert!(stderr.is_empty(), "{stderr}");
     assert_parse_error(&exe, &["room-check", manifest, "--quality", "fast"], 105);
+}
+
+/// `--late-db` trims the prepared room without changing its identity; a room render with
+/// `--room-late-db` reaches the engine and changes the output.
+#[test]
+fn room_late_levels_reach_room_check_and_the_render() {
+    let Some(exe) = exe() else { return };
+    let manifest = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/room/synthetic/room.json"
+    );
+    let report = |args: &[&str]| {
+        let stdout = success_stdout(&exe, args);
+        mradm_json::parse(stdout.as_bytes()).unwrap()
+    };
+    let base = report(&["room-check", manifest]);
+    let quieter = report(&["room-check", manifest, "--late-db", "-6"]);
+    let (base, quieter) = (base.as_object().unwrap(), quieter.as_object().unwrap());
+    assert_eq!(base["late_level_db"].as_f64(), Some(0.0));
+    assert_eq!(quieter["late_level_db"].as_f64(), Some(-6.0));
+    assert_eq!(base["room_hash"].as_str(), quieter["room_hash"].as_str());
+    assert_parse_error(&exe, &["room-check", manifest, "--late-db", "7"], 105);
+
+    let dir = Dir::new("room-late");
+    let input = dir.file("object.wav");
+    let block = objects_block([spherical([azimuth(0.0f32), elevation(0.0f32)])]);
+    write_input(
+        &input,
+        Type::Objects,
+        BlockKind::Objects,
+        block,
+        "",
+        ("LateObj", "LateContent", "LateProg"),
+        4800,
+        0.25,
+    );
+    let render = |late: &str| {
+        let out = dir.file(&format!("room{late}.wav"));
+        let (code, text) = run(
+            &exe,
+            &[
+                "render",
+                "-i",
+                &input,
+                "-o",
+                &out,
+                "--renderer",
+                "room-binaural",
+                "--room",
+                manifest,
+                "--room-late-db",
+                late,
+            ],
+        );
+        assert_eq!(code, 0, "{text}");
+        let file = std::io::BufReader::new(std::fs::File::open(out).unwrap());
+        let mut reader = mradm_wav::Reader::new(file).unwrap();
+        let info = reader.info();
+        assert_eq!(info.format.channels, 2);
+        assert_eq!(info.format.sample_rate, 48000);
+        let mut samples = vec![0.; info.frames as usize * 2];
+        assert_eq!(reader.read_frames(&mut samples).unwrap(), info.frames);
+        assert!(samples.iter().all(|s| s.is_finite()));
+        samples
+    };
+    let (full, trimmed) = (render("0"), render("-6"));
+    assert_eq!(full.len(), trimmed.len());
+    assert_ne!(full, trimmed, "the late level changes the rendered PCM");
 }

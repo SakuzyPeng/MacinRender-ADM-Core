@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -373,9 +374,26 @@ bool verify_room_smoke(adm_context_t* ctx, const std::filesystem::path& manifest
     room_config.room = room;
     room_config.metres_per_unit = 1.5;
     char* report = nullptr;
-    const bool ok = check(adm_room_inspect(ctx, &room_config, &report) == ADM_ERROR_OK &&
-                              owned(report).find("room-exact-v1") != std::string::npos,
-                          "the room inspection names its processing policy");
+    bool ok = check(adm_room_inspect(ctx, &room_config, &report) == ADM_ERROR_OK &&
+                        owned(report).find("room-exact-v1") != std::string::npos,
+                    "the room inspection names its processing policy");
+    auto* options = adm_create_render_options();
+    std::fenv_t saved{};
+    if (options != nullptr && std::feholdexcept(&saved) == 0) {
+        room_config.late_level_db = -6.0;
+        for (int mode : {FE_UPWARD, FE_DOWNWARD}) {
+            const bool configured = std::fesetround(mode) == 0 && std::feclearexcept(FE_ALL_EXCEPT) == 0;
+            const auto result = adm_render_options_set_room(options, &room_config);
+            const auto flags = std::fetestexcept(FE_INEXACT);
+            ok = check(configured && result == ADM_ERROR_OK && flags == 0 && std::fegetround() == mode,
+                       "setting a room level preserves the caller's rounding mode and exception flags") &&
+                 ok;
+        }
+        ok = check(std::fesetenv(&saved) == 0, "restore the consumer's floating-point environment") && ok;
+    } else {
+        ok = check(false, "create the options and save the floating-point environment");
+    }
+    adm_destroy_render_options(options);
     adm_room_destroy(room);
     return ok;
 }

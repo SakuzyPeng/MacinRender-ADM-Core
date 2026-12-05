@@ -14,7 +14,7 @@
 | `input-layouts` | 列出普通多声道输入预设与标签几何 |
 | `formats` | 列出输出容器格式、可用性与约束（声道数、采样率、位深、码率） |
 | `export` | 把应用语义策略后的场景写回新的 ADM BWF（复用源 PCM，不重渲染） |
-| `room-check` | 检查并准备房间包与个人 HRIR（`--hrir` / `--sofa`，`--quality exact` / `realtime`）；用法见[房间资源说明](../../scripts/room/README.md) |
+| `room-check` | 检查并准备房间包与个人 HRIR（`--hrir` / `--sofa`，`--quality exact` / `realtime` / `light`，`--late-db`）；用法见[房间资源说明](../../scripts/room/README.md) |
 
 每个子命令都支持 `--help`。示例中的 `./build/release/mradm` 可替换为发行包内的 `bin/mradm`。
 
@@ -86,6 +86,10 @@ CLI、C ABI 和 GUI 批量渲染可选；C API 和 GUI 系统空间音频监听�
 `saf-binaural` 默认使用 SAF 内置 Genelec KEMAR HRTF，也可通过 `--sofa <path>` 加载用户 FIR SOFA HRIR 文件。当前 SOFA 规格为 SimpleFreeFieldHRIR / GeneralFIR、2 receivers、48 kHz 原生采样率。`apple` 使用 Apple 系统 HRTF；可运行 `mradm backends` 查看每个双耳后端的 `HRTF sources`。
 
 ROOM 默认按房间几何自动映射归一化位置，以听者为原点；`--room-metres-per-unit 1.5` 显式恢复固定比例。
+
+`--room-late-db <dB>` 相对房间包调整晚场电平（−30 至 +6，缺省 0），直达声和早反射不变。
+耳机上觉得混响偏多时可先试 `-3` 或 `-6`；`room-check --late-db` 报告同一修正后的准备结果。
+说明见[晚场电平](../architecture/REALTIME_ROOM_RENDERING.md#晚场电平)。
 
 `room-binaural` 另支持原生 48/96 kHz 房间处理。96 kHz 素材使用同采样率房间包，
 `--room-hrir` 可直接选择 SkinRLC 九距离集合目录或索引；不会自动切换到 48 kHz 兼容文件。

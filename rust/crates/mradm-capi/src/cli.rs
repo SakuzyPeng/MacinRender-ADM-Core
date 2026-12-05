@@ -6,7 +6,7 @@ use crate::error::{Failure, with_utf8_paths};
 use crate::options::{Path, adm_render_options_t, file_name, lossy, path_text};
 use crate::query::{BAD_ALLOC, axml, import_with, owned};
 use crate::render::{Sink, drive, export_logged, islands};
-use crate::room::{Config, inspect};
+use crate::room::inspect;
 use crate::scene::screens;
 use mradm_cli::{Event, Facts, Interrupt, Outcome, Platform, Request, Screens, Service};
 use mradm_engine::backend::Screens as EngineScreens;
@@ -36,15 +36,6 @@ fn fs_path(bytes: &[u8]) -> std::path::PathBuf {
     #[cfg(not(unix))]
     {
         String::from_utf8_lossy(bytes).into_owned().into()
-    }
-}
-
-/// A loaded room package.
-pub(crate) struct RoomPackage(*mut RoomProfileHandle);
-
-impl Drop for RoomPackage {
-    fn drop(&mut self) {
-        unsafe { crate::options::release_profile(self.0) };
     }
 }
 
@@ -116,7 +107,7 @@ impl Sink for Events<'_> {
 }
 
 /// The engine request of a command-line request; `None` when a path is not UTF-8 or contains NUL.
-fn engine_request(request: &Request<'_, RoomPackage>) -> Option<EngineRequest> {
+fn engine_request(request: &Request<'_, RoomProfileHandle>) -> Option<EngineRequest> {
     let optional = |p: Option<&[u8]>| -> Option<Option<PathText>> {
         match p {
             None => Some(None),
@@ -174,7 +165,7 @@ fn engine_request(request: &Request<'_, RoomPackage>) -> Option<EngineRequest> {
         render_start_sec: request.render_start_sec,
         render_end_sec: request.render_end_sec,
         room: room.map_or_else(RoomOptions::default, |r| RoomOptions {
-            package: unsafe { r.package.0.as_ref() }.map(RoomProfileHandle::package),
+            package: Some(r.package.package()),
             hrir: r.hrir.to_vec(),
             metres: r.metres,
             quality: r.quality,
@@ -195,7 +186,7 @@ fn engine_request(request: &Request<'_, RoomPackage>) -> Option<EngineRequest> {
 struct Engine;
 
 impl Service for Engine {
-    type Room = RoomPackage;
+    type Room = RoomProfileHandle;
     type Interrupt = Sigint;
 
     fn platform(&self, facts: Facts) -> Platform {
@@ -236,9 +227,10 @@ impl Service for Engine {
         })
     }
 
-    fn load_room(&self, manifest: &[u8]) -> Result<RoomPackage, Vec<u8>> {
-        match RoomProfileHandle::load(manifest) {
-            Ok(profile) => Ok(RoomPackage(Box::into_raw(profile))),
+    fn load_room(&self, manifest: &[u8], late_db: f64) -> Result<RoomProfileHandle, Vec<u8>> {
+        match RoomProfileHandle::load(manifest).and_then(|profile| profile.with_late_level(late_db))
+        {
+            Ok(profile) => Ok(profile),
             Err(error) => Err(mradm_ffi::api::room::error_code(&error)
                 .1
                 .as_bytes()
@@ -248,7 +240,7 @@ impl Service for Engine {
 
     fn render(
         &self,
-        request: &Request<'_, RoomPackage>,
+        request: &Request<'_, RoomProfileHandle>,
         cancelled: &(dyn Fn() -> bool + Sync),
         events: &(dyn Fn(Event<'_>) + Sync),
     ) -> Outcome {
@@ -322,16 +314,11 @@ impl Service for Engine {
 
     fn inspect_room(
         &self,
-        room: &RoomPackage,
+        room: &RoomProfileHandle,
         hrir: &[u8],
         quality: u32,
     ) -> Result<Vec<u8>, Vec<u8>> {
-        let config = Config {
-            profile: room.0,
-            hrir,
-            metres: 0.0,
-        };
-        unsafe { inspect(&config, quality as i32) }.map_err(message)
+        inspect(room, hrir, 0., quality as i32).map_err(message)
     }
 
     fn apac_encode_child(
@@ -372,7 +359,10 @@ mod tests {
 
     #[test]
     fn missing_room_packages_report_the_loader_message() {
-        let error = Engine.load_room(b"/nonexistent/room.json").err().unwrap();
+        let error = Engine
+            .load_room(b"/nonexistent/room.json", 0.0)
+            .err()
+            .unwrap();
         assert!(!error.is_empty());
     }
 }

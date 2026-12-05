@@ -124,8 +124,8 @@ pub trait Service {
     fn platform(&self, facts: Facts) -> Platform;
     /// `load_screen_config`.
     fn load_screens(&self, path: &[u8]) -> Result<Screens, Vec<u8>>;
-    /// `RoomProfile::load`.
-    fn load_room(&self, manifest: &[u8]) -> Result<Self::Room, Vec<u8>>;
+    /// `RoomProfile::load`, with the late field trimmed by `late_db` dB (0: the package's level).
+    fn load_room(&self, manifest: &[u8], late_db: f64) -> Result<Self::Room, Vec<u8>>;
     /// `RenderService::render`: `cancelled` is polled before every step and by the islands;
     /// `events` may be called from an island's threads.
     fn render(
@@ -225,7 +225,8 @@ pub fn run(service: &impl Service, args: Vec<OsString>) -> i32 {
                 b"light" => 2,
                 _ => 0,
             };
-            let room = match service.load_room(&text("manifest")) {
+            let late_db = values.f64("--late-db").unwrap_or(0.0);
+            let room = match service.load_room(&text("manifest"), late_db) {
                 Ok(room) => room,
                 Err(message) => {
                     log.error(&message);
@@ -484,7 +485,7 @@ fn render(service: &impl Service, v: &args::Values<'_>, log: &Logger) -> i32 {
             log.error(b"--room requires --renderer room-binaural");
             return 1;
         }
-        package = match service.load_room(&path) {
+        package = match service.load_room(&path, v.f64("--room-late-db").unwrap_or(0.0)) {
             Ok(package) => package,
             Err(message) => {
                 log.error(&message);

@@ -1092,6 +1092,42 @@ fn light_preserves_mean_anchor_energy_when_late_and_scatter_cancel() {
     assert!((f64::from(out[8]).powi(2) - 0.5 / 3.).abs() < 1e-7);
 }
 
+#[test]
+fn spatial_late_trim_preserves_early_scatter_at_each_quality() {
+    use mradm_dsp::room::loading::{self, Package};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/room/synthetic");
+    let mut profile = (*common::fixture().room.profile).clone();
+    profile.identity = "synthetic-spatial-late-trim".into();
+    profile.default_hrir = "hrir.json".into();
+    profile.field_anchors = vec![[2., 3., 1.2], [4., 3., 1.2]];
+    let rows = profile.field_inputs() * profile.late_directions.len();
+    profile.late_taps = 2048;
+    profile.late = vec![0.; rows * profile.late_taps];
+    profile.early_scatter = vec![0.; rows * 16];
+    for row in profile.late.chunks_exact_mut(profile.late_taps) {
+        row[1200] = 1.;
+    }
+    for row in profile.early_scatter.chunks_exact_mut(16) {
+        row[8] = 0.5;
+    }
+    let package = Arc::new(Package::new(profile, root, Vec::new()));
+    for quality in [Quality::Exact, Quality::Realtime, Quality::Light] {
+        let impulse = |db| {
+            let selected = package.with_late_level(db).unwrap();
+            let set = loading::prepare(&selected, b"", b"", None, quality).unwrap();
+            first_late_impulse(&set.room)
+        };
+        let reference = impulse(0.);
+        assert!((reference[8] - 0.5).abs() < 1e-6 && reference[1200] > 0.01);
+        for db in [-30., -6., 6.] {
+            let actual = impulse(db);
+            assert!((actual[8] - reference[8]).abs() < 1e-6);
+            assert!((actual[1200] - reference[1200] * 10f32.powf(db as f32 / 20.)).abs() < 1e-6);
+        }
+    }
+}
+
 fn synthetic_hrir(
     taps: usize,
     guard: usize,

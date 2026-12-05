@@ -15,7 +15,7 @@ fn the_version_is_the_header_version() {
             adm_api_version_minor(),
             adm_api_version_patch()
         ),
-        (1, 51, 0)
+        (1, 52, 0)
     );
 }
 

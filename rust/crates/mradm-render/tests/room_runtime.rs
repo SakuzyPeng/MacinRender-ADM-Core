@@ -39,11 +39,7 @@ fn variant_package(name: &str) -> Arc<Package> {
         loading::bounded_read(&root.join(n), Some(len), len)
     })
     .unwrap();
-    Arc::new(Package {
-        profile: Arc::new(room),
-        root,
-        manifest: bytes,
-    })
+    Arc::new(Package::new(room, root, bytes))
 }
 
 fn fault(e: mradm_dsp::Error) -> Fault {

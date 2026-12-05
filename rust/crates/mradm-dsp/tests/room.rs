@@ -6,6 +6,7 @@ use mradm_dsp::{
         BLOCK,
         control::{RoomCommand, RoomDescription, State},
         geometry::Rotation,
+        loading::{self, Package},
         prepared::PreparedRoom,
         quality::Quality,
         session::{Instance, PreparedSet, Session},
@@ -2019,4 +2020,90 @@ fn finite_preroll_reproduces_a_continuously_moving_source() {
             "finite preroll first differs at {mismatch:?}"
         );
     }
+}
+
+fn synthetic_package() -> Arc<Package> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/room/synthetic/room.json"
+    );
+    Arc::new(loading::load_package(path.as_bytes()).unwrap())
+}
+
+#[test]
+fn late_levels_are_absolute_share_firs_and_key_the_prepared_cache() {
+    let base = synthetic_package();
+    let louder = base.with_late_level(6.).unwrap();
+    let quieter = louder.with_late_level(-6.).unwrap();
+    let repeated = quieter.with_late_level(-6.).unwrap();
+    let reset = quieter.with_late_level(-0.).unwrap();
+    assert!(Arc::ptr_eq(&quieter, &repeated));
+    assert!(Arc::ptr_eq(&base.profile, &quieter.profile));
+    assert!(Arc::ptr_eq(&base.manifest, &quieter.manifest));
+    for invalid in [f64::NAN, f64::INFINITY, -30.5, 6.5] {
+        assert!(base.with_late_level(invalid).is_err());
+    }
+    let source =
+        mradm_dsp::room::geometry::position(&base.profile, [0., 1., 0.], 1., [1., 0., 0.]).unwrap();
+    for quality in [Quality::Exact, Quality::Realtime, Quality::Light] {
+        let prepare = |pkg: &Package| loading::prepare(pkg, b"", b"", None, quality).unwrap();
+        let normal = prepare(&base);
+        let trimmed = prepare(&quieter);
+        assert!(!Arc::ptr_eq(&normal, &trimmed));
+        assert!(Arc::ptr_eq(&normal, &prepare(&reset)));
+        assert!(Arc::ptr_eq(
+            &trimmed,
+            &prepare(&base.with_late_level(-6.).unwrap())
+        ));
+        assert_eq!(trimmed.room.late_level_db, -6.);
+        let send = |room: &PreparedRoom| {
+            let mut taps = vec![0.; room.send_taps];
+            room.late_send(source, &mut taps).unwrap();
+            taps
+        };
+        let original = send(&normal.room);
+        let adjusted = send(&trimmed.room);
+        let gain = 10f32.powf(-6. / 20.);
+        assert!(original.iter().any(|v| v.abs() > 0.01));
+        assert!(
+            original
+                .iter()
+                .zip(adjusted)
+                .all(|(v, w)| (v * gain - w).abs() < 1e-7)
+        );
+    }
+}
+
+#[test]
+fn a_late_level_change_of_the_same_package_is_a_room_transition() {
+    let package = synthetic_package();
+    let trimmed = |db: f64| {
+        let selected = package.with_late_level(db).unwrap();
+        loading::prepare(&selected, b"", b"", None, Quality::Exact).unwrap()
+    };
+    let a = trimmed(0.);
+    let mut session = Session::new(a.clone(), 1.5, true, true).unwrap();
+    // The same package at the same trim is applied without a transition.
+    session
+        .queue_room(Box::new(Instance::new(trimmed(0.), 0).unwrap()), 1)
+        .unwrap();
+    assert_eq!(session.info().applied_request, 1);
+    assert_eq!(session.info().phase, 0);
+    // A new trim of the same package must cross-fade instead of being dropped.
+    session
+        .queue_room(Box::new(Instance::new(trimmed(-6.), 0).unwrap()), 2)
+        .unwrap();
+    assert_ne!(session.info().applied_request, 2);
+    let mut output = [0.; BLOCK * 2];
+    for _ in 0..200 {
+        session
+            .process(BLOCK, [].into_iter(), &[], &[], &mut output)
+            .unwrap();
+    }
+    assert_eq!(session.info().applied_request, 2);
+    assert_eq!(session.info().phase, 0);
+    assert_eq!(
+        session.take_retired().unwrap().prepared.room.late_level_db,
+        0.
+    );
 }
