@@ -195,6 +195,7 @@ const LAYOUT_RENDERER_HELP: &str =
 #[cfg(not(target_os = "macos"))]
 const LAYOUT_RENDERER_HELP: &str =
     "Optional renderer filter: ear, saf, triple-balance, hoa, saf-binaural";
+const ROOM_QUALITY_HELP: &str = "Room quality: exact (default), realtime (full acoustics, higher load), light (simplified reflections and reverb, lower load)";
 
 fn render() -> Sub {
     use Kind::*;
@@ -317,7 +318,7 @@ fn render() -> Sub {
         opt(
             "--room-quality",
             Member(&["exact", "realtime", "light"]),
-            "Room processing quality: exact (default), realtime, light",
+            ROOM_QUALITY_HELP,
         )
         .needs("--room"),
         opt(
@@ -560,7 +561,7 @@ fn subcommands() -> Vec<Sub> {
                 opt(
                     "--quality",
                     Member(&["exact", "realtime", "light"]),
-                    "Room processing quality: exact (default), realtime, light",
+                    ROOM_QUALITY_HELP,
                 ),
             ],
         },

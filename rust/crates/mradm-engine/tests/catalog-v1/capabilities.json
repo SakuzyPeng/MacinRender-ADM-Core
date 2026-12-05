@@ -364,7 +364,7 @@
           "supports_realtime": true
         },
         {
-          "display_name": "实时",
+          "display_name": "完整声学（较高负载）",
           "id": "realtime",
           "layouts": [
             "binaural"
@@ -376,7 +376,7 @@
           "supports_realtime": true
         },
         {
-          "display_name": "实时轻量",
+          "display_name": "轻量声学（较低负载）",
           "id": "light",
           "layouts": [
             "binaural"

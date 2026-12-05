@@ -300,6 +300,8 @@ fn render_help_documents_every_option() {
             "--listener-yaw",
             "--listener-pitch",
             "--listener-roll",
+            "realtime (full acoustics, higher load)",
+            "light (simplified reflections and reverb, lower load)",
             "--iamf-layers",
             "--input-layout",
             "--input-channels",
@@ -749,6 +751,14 @@ fn export_applies_the_policy_and_reports_failures() {
 #[test]
 fn room_check_prints_a_json_report_and_reports_failures() {
     let Some(exe) = exe() else { return };
+    let help = success_stdout(&exe, &["room-check", "--help"]);
+    has_all(
+        &help,
+        &[
+            "realtime (full acoustics, higher load)",
+            "light (simplified reflections and reverb, lower load)",
+        ],
+    );
     let manifest = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../tests/fixtures/room/synthetic/room.json"
