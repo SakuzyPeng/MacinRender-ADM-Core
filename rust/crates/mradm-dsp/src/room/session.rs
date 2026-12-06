@@ -1324,16 +1324,16 @@ fn add_scaled(output: &mut [f32], input: &[f32], gain: f32) {
     }
 }
 impl InstanceOutput {
-    fn add_send(&mut self, voice: &Voice, gains: Gains) {
+    fn add_send(&mut self, room: &PreparedRoom, voice: &Voice, gains: Gains) {
         let (late, scatter) = self.send.split_at_mut(voice.send.len());
         add_scaled(late, &voice.send, gains.late);
         if !scatter.is_empty() {
-            add_scaled(scatter, &voice.send, gains.early);
+            add_scaled(scatter, &voice.send, room.scatter_send_gain(gains));
         }
     }
     fn add_subwoofer_sends(&mut self, group: &Voices) {
         for sub in group.spatial_lfe.iter().filter(|s| s.started) {
-            self.add_send(&sub.voice, Gains::default());
+            self.add_send(&group.room, &sub.voice, Gains::default());
         }
     }
     fn add_subwoofer_short(&mut self, group: &Voices) {
@@ -1370,7 +1370,7 @@ impl InstanceOutput {
                     }
                 }
             } else {
-                self.add_send(&group.voices[*index], slot.gains);
+                self.add_send(&group.room, &group.voices[*index], slot.gains);
             }
         }
         self.add_subwoofer_sends(group);
@@ -1423,7 +1423,7 @@ impl InstanceOutput {
                 }
             } else {
                 let voice = &group.voices[*index];
-                self.add_send(voice, slot.gains);
+                self.add_send(&group.room, voice, slot.gains);
                 add_scaled(&mut self.direct, &voice.direct, 1.);
                 if binaural_early {
                     add_scaled(&mut self.wet, &voice.early, slot.gains.early);

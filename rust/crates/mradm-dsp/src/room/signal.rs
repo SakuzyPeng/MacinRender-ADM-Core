@@ -1202,7 +1202,7 @@ pub fn impulse(
     for start in (0..frames).step_by(BLOCK) {
         emitter.process(&input, &wet_gain, &mut direct, &mut early, &mut send)?;
         field_input[..send.len()].copy_from_slice(&send);
-        if field_input.len() > send.len() {
+        if field_input.len() > send.len() && room.scatter_send_gain(Default::default()) != 0. {
             field_input[send.len()..].copy_from_slice(&send);
         }
         field.process(&field_input, &mut late)?;

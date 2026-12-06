@@ -417,9 +417,8 @@ impl PreparedRoom {
                 scatter.copy_from_slice(&profile.early_scatter);
             }
         }
-        // Separate sends must keep early scatter even when it cancels the late
-        // waveform in the package mix. Trim the late FIR on its own energy.
-        if scatter_taps > 0 && !split {
+        // The calibrated mix owns the Light trim and the unity-send response.
+        if scatter_taps > 0 {
             for (row, early) in combined
                 .chunks_exact_mut(profile.late_taps)
                 .zip(scatter.chunks_exact(scatter_taps))
@@ -439,6 +438,7 @@ impl PreparedRoom {
         }
         let total_energy: f64 = sample_energy.iter().sum();
         let mut effective_taps = profile.late_taps;
+        let mut scatter_support = scatter_taps;
         if total_energy > 0. && profile.late_taps > 2048 {
             let threshold = total_energy * 1e-6;
             let mut tail_sum = 0f64;
@@ -451,21 +451,30 @@ impl PreparedRoom {
                 tail_sum = next;
                 cut -= 1;
             }
-            if split {
-                cut = cut.max(scatter_taps);
-            }
             let aligned = cut.div_ceil(super::BLOCK) * super::BLOCK;
             if aligned < profile.late_taps {
                 effective_taps = aligned;
                 // Only samples at and after cut are within the energy budget.
                 let fade = (profile.sample_rate as usize / 200).min(aligned - cut);
+                let fade_start = aligned - fade;
+                let weights: Vec<_> = (1..=fade)
+                    .map(|i| {
+                        let u = i as f64 / fade as f64;
+                        0.5 * (1. + libm::cos(std::f64::consts::PI * u))
+                    })
+                    .collect();
+                if split {
+                    scatter_support = Self::trim_light_scatter(
+                        &mut scatter,
+                        scatter_taps,
+                        &combined,
+                        profile.late_taps,
+                        fade_start,
+                        &weights,
+                    );
+                }
                 for row in combined.chunks_exact_mut(profile.late_taps) {
-                    for (i, v) in row[effective_taps - fade..effective_taps]
-                        .iter_mut()
-                        .enumerate()
-                    {
-                        let u = (i + 1) as f64 / fade as f64;
-                        let w = 0.5 * (1. + libm::cos(std::f64::consts::PI * u));
+                    for (v, w) in row[fade_start..aligned].iter_mut().zip(&weights) {
                         *v = (f64::from(*v) * w) as f32;
                     }
                 }
@@ -481,10 +490,57 @@ impl PreparedRoom {
         }
         if split {
             for row in scatter.chunks_exact(scatter_taps) {
-                late.push(LongFilters::with_policy(1, row, quality.fft())?);
+                late.push(LongFilters::with_policy(
+                    1,
+                    &row[..scatter_support],
+                    quality.fft(),
+                )?);
             }
+            effective_taps = effective_taps.max(scatter_support);
         }
         Ok((late, 1, effective_taps))
+    }
+
+    // Fade the audible part of the scatter with the calibrated mix. Opposite-signed
+    // late and scatter can cancel, even past the cut. Preserve that cancelled pair
+    // so changing their relative gain still reveals the individual arrivals.
+    fn trim_light_scatter(
+        scatter: &mut [f32],
+        scatter_taps: usize,
+        mix: &[f32],
+        mix_taps: usize,
+        fade_start: usize,
+        weights: &[f64],
+    ) -> usize {
+        if scatter_taps <= fade_start {
+            return scatter_taps;
+        }
+        let mut support = fade_start;
+        for (early, mixed) in scatter
+            .chunks_exact_mut(scatter_taps)
+            .zip(mix.chunks_exact(mix_taps))
+        {
+            for i in fade_start..scatter_taps {
+                let sum = mixed[i];
+                let audible = early[i].clamp(sum.min(0.), sum.max(0.));
+                let cancelled = f64::from(early[i]) - f64::from(audible);
+                let weight = weights.get(i - fade_start).copied().unwrap_or(0.);
+                early[i] = (cancelled + f64::from(audible) * weight) as f32;
+                if early[i] != 0. {
+                    support = support.max(i + 1);
+                }
+            }
+        }
+        support
+    }
+
+    /// The Light field already includes the calibrated scatter in its first bus.
+    pub(super) fn scatter_send_gain(&self, gains: super::source_levels::Gains) -> f32 {
+        if self.quality == Quality::Light {
+            gains.early - gains.late
+        } else {
+            gains.early
+        }
     }
 
     pub fn history_frames(&self) -> usize {
@@ -498,12 +554,21 @@ impl PreparedRoom {
         let short = self.short_taps.div_ceil(super::BLOCK) * super::BLOCK;
         let send = self.send_taps.div_ceil(super::BLOCK) * super::BLOCK;
         let hrir = self.decoder_hrir.output_taps.div_ceil(super::BLOCK) * super::BLOCK;
+        // Directions within each bus have the same support. Cancelled scatter
+        // can outlast the calibrated Light mix.
+        let field_history = self
+            .late
+            .iter()
+            .step_by(self.field_channels())
+            .map(|filter| filter.history_frames())
+            .max()
+            .unwrap();
         super::filter_fade(self.profile.sample_rate)
             + self
                 .quality
                 .reflection_history_frames_at(self.profile.sample_rate)
             + self.eq.history_frames()
-            + short.max(send + self.late[0].history_frames() + hrir)
+            + short.max(send + field_history + hrir)
             + super::BLOCK
     }
 

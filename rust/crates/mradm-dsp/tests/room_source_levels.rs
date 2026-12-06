@@ -136,6 +136,87 @@ fn source_levels_isolate_direct_reflections_scatter_and_late_by_id() {
 }
 
 #[test]
+fn silent_source_controls_preserve_the_light_mix_and_its_tail_length() {
+    let original = room_package(true, true, true);
+    let mut profile = (*original.profile).clone();
+    profile.identity = "light-source-isolation".into();
+    for early in profile.early_scatter.as_chunks_mut::<73>().0 {
+        early.fill(0.);
+        early[20] = 1.;
+    }
+    for late in profile.late.chunks_exact_mut(profile.late_taps) {
+        late.fill(0.);
+        late[1000] = 0.25;
+        late[2200] = 0.002;
+    }
+    let base = Arc::new(Package::new(
+        profile,
+        original.root.clone(),
+        original.manifest.to_vec(),
+    ));
+    let adjusted =
+        base.with_source_levels(SourceLevels::parse(br#"[{"id":3,"early_gain":0}]"#).unwrap());
+    let prepare = |p: &Package| loading::prepare(p, b"", b"", None, Quality::Light).unwrap();
+    let normal = prepare(&base);
+    let split = prepare(&adjusted);
+    assert_eq!(normal.room.late_taps, 1024);
+    assert_eq!(split.room.late_taps, normal.room.late_taps);
+    assert_eq!(split.preroll_frames(), normal.preroll_frames());
+    assert_eq!(split.lfe.fingerprint(), normal.lfe.fingerprint());
+    let reference = impulses(normal, [true, false]);
+    let actual = impulses(split, [true, false]);
+    assert_eq!(actual.len(), reference.len());
+    for (i, (got, expected)) in actual.iter().zip(&reference).enumerate() {
+        assert_eq!(got.to_bits(), expected.to_bits(), "sample {i}");
+    }
+}
+
+#[test]
+fn light_scatter_retains_cancelled_arrivals_beyond_the_calibrated_cut() {
+    use mradm_dsp::room::partition::LongFilters;
+    let original = room_package(true, true, true);
+    let mut profile = (*original.profile).clone();
+    profile.identity = "light-cancelled-scatter".into();
+    let directions = profile.late_directions.len();
+    profile.late_energy = directions as f64;
+    let scatter_taps = 1001;
+    profile.early_scatter = vec![0.; profile.field_inputs() * directions * scatter_taps];
+    for early in profile.early_scatter.chunks_exact_mut(scatter_taps) {
+        early[383] = 1.;
+        early[384] = 4e-5;
+        early[900] = 0.5;
+        early[1000] = 0.0005;
+    }
+    for late in profile.late.chunks_exact_mut(profile.late_taps) {
+        late.fill(0.);
+        late[900] = -0.5;
+    }
+    let base = Arc::new(Package::new(
+        profile,
+        original.root.clone(),
+        original.manifest.to_vec(),
+    ));
+    let adjusted =
+        base.with_source_levels(SourceLevels::parse(br#"[{"id":3,"late_send_gain":0}]"#).unwrap());
+    let set = loading::prepare(&adjusted, b"", b"", None, Quality::Light).unwrap();
+
+    let mut expected = vec![0.; 512];
+    expected[383] = 1.;
+    let weight = 0.5 * (1. + libm::cos(std::f64::consts::PI / 128.));
+    expected[384] = (f64::from(4e-5_f32) * weight) as f32;
+    let filter = |ir: &[f32]| {
+        LongFilters::with_policy(1, ir, Quality::Light.fft())
+            .unwrap()
+            .fingerprint()
+    };
+    assert_eq!(set.room.late[0].fingerprint(), filter(&expected));
+    expected.resize(901, 0.);
+    expected[900] = 0.5;
+    assert_eq!(set.room.late[directions].fingerprint(), filter(&expected));
+    assert_eq!(set.room.late_taps, expected.len());
+}
+
+#[test]
 fn source_levels_validate_and_canonicalize_effective_settings() {
     for text in [
         r#"{}"#,
