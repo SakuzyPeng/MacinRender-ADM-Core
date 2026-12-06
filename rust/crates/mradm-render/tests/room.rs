@@ -626,6 +626,35 @@ fn requests_and_tracks_keep_the_cpp_checks() {
 }
 
 #[test]
+fn file_source_ids_keep_scene_track_numbers_across_skipped_tracks_and_objects() {
+    let object = |id, tracks| ObjectSpec {
+        id,
+        gain: 1.,
+        end: FRAMES,
+        tracks,
+    };
+    let active = || track(vec![cartesian(0, FRAMES, [0., 1., 0.])]);
+    let scene = common::scene_channels(
+        vec![
+            object("AO_1001", vec![TrackSpec::default(), active()]),
+            object("AO_1002", vec![active()]),
+        ],
+        FRAMES,
+        2,
+    );
+    let (p, _) = ok(&request(&scene));
+    assert_eq!(
+        p.descriptions.iter().map(|d| d.id).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert_eq!(p.channels, [1, 0]);
+    for (index, _) in p.descriptions.iter().enumerate() {
+        assert!(p.events.iter().any(|e| e.command.element as usize == index));
+    }
+    assert!(p.events.iter().all(|e| e.command.element < 2));
+}
+
+#[test]
 fn an_unmapped_screen_reference_warns_once() {
     let mut a = cartesian(0, 4800, [0., 1., 0.]);
     a.screen_ref = 1;

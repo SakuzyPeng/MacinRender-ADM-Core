@@ -296,7 +296,7 @@ pub fn prepare(r: &Request, log: &mut Log, polar: PolarConversion) -> Result<Pre
         } else {
             RoomScreenGeometry::default()
         };
-        for track in tracks {
+        for (track_index, track) in tracks.iter().enumerate() {
             let blocks = span(&s.object_blocks, track.blocks);
             let direct = span(&s.direct_blocks, track.ds_blocks);
             if blocks.is_empty() && direct.is_empty() {
@@ -321,7 +321,7 @@ pub fn prepare(r: &Request, log: &mut Log, polar: PolarConversion) -> Result<Pre
                 ) != routing::LfeTarget::None
             };
             let mut description = RoomDescription {
-                id: u64::from(source) + 1,
+                id: (object.tracks.offset + track_index) as u64 + 1,
                 screens: room_screens(&r.screens, &reference),
                 position: [0., 1., 0.],
                 ..RoomDescription::default()
