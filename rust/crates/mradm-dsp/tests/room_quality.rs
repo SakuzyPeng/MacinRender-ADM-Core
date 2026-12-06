@@ -1069,6 +1069,27 @@ fn light_tail_trim_keeps_energy_at_a_partition_boundary() {
 }
 
 #[test]
+fn light_tail_fade_rounds_after_the_f64_multiply() {
+    use mradm_dsp::room::partition::LongFilters;
+    let base = common::fixture_with_quality(Quality::Light);
+    let mut profile = (*base.room.profile).clone();
+    let taps = 4096;
+    profile.late_taps = taps;
+    profile.late = vec![0.; taps * profile.late_directions.len()];
+    profile.late[taps + 383] = 1.;
+    profile.late[384] = 4e-5;
+    let room =
+        PreparedRoom::with_quality(Arc::new(profile), base.room.hrir.clone(), Quality::Light)
+            .unwrap();
+    assert_eq!(room.late_taps, 512);
+    let mut expected = [0.; 512];
+    let weight = 0.5 * (1. + libm::cos(std::f64::consts::PI / 128.));
+    expected[384] = (f64::from(4e-5_f32) * weight) as f32;
+    let reference = LongFilters::with_policy(1, &expected, Quality::Light.fft()).unwrap();
+    assert_eq!(room.late[0].fingerprint(), reference.fingerprint());
+}
+
+#[test]
 fn light_preserves_mean_anchor_energy_when_late_and_scatter_cancel() {
     let base = common::fixture_with_quality(Quality::Light);
     let mut profile = (*base.room.profile).clone();

@@ -466,7 +466,7 @@ impl PreparedRoom {
                     {
                         let u = (i + 1) as f64 / fade as f64;
                         let w = 0.5 * (1. + libm::cos(std::f64::consts::PI * u));
-                        *v *= w as f32;
+                        *v = (f64::from(*v) * w) as f32;
                     }
                 }
             }
