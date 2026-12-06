@@ -116,6 +116,30 @@ C++ 使用 `RoomConfig::quality = RoomQuality::realtime`。C ABI v1.48 提供：
 也不能借助对真实房间的适应，混响更易察觉；混音里已带混响的居中人声尤其明显。
 维护者试听时把晚场降低 3 或 6 dB 后混响感明显缓解，因此提供修正，缺省仍保持物理定标。
 
+### 逐声源早反射与晚场发送
+
+CLI 的 `render --room-source-levels <file>` 和 `room-check --room-source-levels <file>` 读取 UTF-8 JSON 数组。
+C ABI 1.53 用 `adm_room_config_t.source_levels_json` 接受同样的 JSON 文本。每项指定一个整数 `id`
+以及至少一个线性振幅增益。`early_gain` 控制镜像早反射及空间房间的早期散射，
+`late_send_gain` 控制该源激发的晚场。范围为 0 至 2，0 静音，1 为标定值，0.5 约为 −6 dB。
+省略的增益和未列出的声源取 1。重复 ID、未知字段和越界增益在准备时返回参数错误。
+
+以下配置关闭 3 号源的晚场，并将 5 号源的早反射衰减约 6 dB。
+
+```json
+[
+  {"id": 3, "late_send_gain": 0},
+  {"id": 5, "early_gain": 0.5}
+]
+```
+
+离线渲染和文件流式渲染使用场景轨道顺序（从 1 开始）。Scene 流式渲染使用提交的
+`element_id`，同一 ID 在后续 generation 中沿用设置。增益作用于全频 Objects 和 DirectSpeakers。
+直达声、头锁定干声和专用 LFE 走各自的路径。房间整体晚场修正与逐源晚场发送相乘。
+对带早期散射的空间包，两项增益不同时使用独立的散射与混响输入历史，按世界方向共享解码。
+`room-check` 的 `source_levels` 报告有效的非单位设置。在流式会话中更换整组增益可调用现有的
+Monitor / Scene 换房接口，使用同一房间包和新的配置，经现有换房淡化生效。
+
 ## 切换与时间线
 
 后台准备，确定样本位置提交，默认 100 ms 过渡。直达线性交叉淡化；反射 / 晚场逐渐

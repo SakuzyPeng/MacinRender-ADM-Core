@@ -342,6 +342,12 @@ fn render() -> Sub {
             "Room late-field level in dB relative to the package (-30 to 6, default 0)",
         )
         .needs("--room"),
+        opt(
+            "--room-source-levels",
+            Text,
+            "Per-source ROOM early-reflection and late-send gain JSON file",
+        )
+        .needs("--room"),
         opt("--semantic-policy", Text, "ADM semantic render policy JSON"),
         opt(
             "--write-semantic-report",
@@ -557,6 +563,11 @@ fn subcommands() -> Vec<Sub> {
             about: "Validate and prepare a room package and its personal HRIR",
             hidden: false,
             options: vec![
+                opt(
+                    "--room-source-levels",
+                    Text,
+                    "Per-source ROOM early-reflection and late-send gain JSON file",
+                ),
                 opt("manifest", Text, "room.json").positional().required(),
                 opt(
                     "--hrir",

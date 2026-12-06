@@ -41,6 +41,7 @@ pub struct adm_room_config_t {
     pub(crate) metres_per_unit: f64,
     /// v1.52; read only when `struct_size` covers it, otherwise 0 dB.
     pub(crate) late_level_db: f64,
+    pub(crate) source_levels_json: *const c_char,
 }
 
 /// The `struct_size` of a v1.46 caller, which ends at `metres_per_unit`.
@@ -117,8 +118,8 @@ pub(crate) unsafe fn config<'a>(config: *const adm_room_config_t) -> Result<Conf
     if size < ROOM_CONFIG_V1_46_SIZE {
         return Err(invalid());
     }
-    // SAFETY: the caller's struct covers every field up to `metres_per_unit`; the v1.52 field is
-    // read only when `struct_size` says it is there.
+    // SAFETY: the prefix through metres_per_unit is present. Each appended field is read
+    // only when the caller's size covers it.
     let (reserved, room, hrir_manifest, metres) = unsafe {
         (
             (*config).reserved,
@@ -127,7 +128,7 @@ pub(crate) unsafe fn config<'a>(config: *const adm_room_config_t) -> Result<Conf
             (*config).metres_per_unit,
         )
     };
-    let late_db = if size >= size_of::<adm_room_config_t>() {
+    let late_db = if size >= std::mem::offset_of!(adm_room_config_t, source_levels_json) {
         unsafe { (*config).late_level_db }
     } else {
         0.0
@@ -142,6 +143,15 @@ pub(crate) unsafe fn config<'a>(config: *const adm_room_config_t) -> Result<Conf
         .ok_or_else(invalid)?
         .with_late_level(late_db)
         .map_err(|error| room_failure(&error))?;
+    let profile = if size >= size_of::<adm_room_config_t>()
+        && !unsafe { (*config).source_levels_json }.is_null()
+    {
+        profile
+            .with_source_levels(unsafe { c_str((*config).source_levels_json) })
+            .map_err(|e| room_failure(&e))?
+    } else {
+        profile
+    };
     let hrir = if hrir_manifest.is_null() {
         &[][..]
     } else {
@@ -307,6 +317,7 @@ mod tests {
             hrir_manifest: ptr::null(),
             metres_per_unit: 0.0,
             late_level_db: 0.0,
+            source_levels_json: ptr::null(),
         };
         let check = |c: &adm_room_config_t| {
             unsafe { config(c) }.map(|c| c.metres).map_err(|e| match e {

@@ -14,7 +14,7 @@
 | `input-layouts` | 列出普通多声道输入预设与标签几何 |
 | `formats` | 列出输出容器格式、可用性与约束（声道数、采样率、位深、码率） |
 | `export` | 把应用语义策略后的场景写回新的 ADM BWF（复用源 PCM，不重渲染） |
-| `room-check` | 检查并准备房间包与个人 HRIR（`--hrir` / `--sofa`，`--quality exact` / `realtime` / `light`，`--late-db`）；用法见[房间资源说明](../../scripts/room/README.md) |
+| `room-check` | 检查并准备房间包与个人 HRIR（`--hrir` / `--sofa`，`--quality exact` / `realtime` / `light`，`--late-db` 和 `--room-source-levels`）；用法见[房间资源说明](../../scripts/room/README.md) |
 
 每个子命令都支持 `--help`。示例中的 `./build/release/mradm` 可替换为发行包内的 `bin/mradm`。
 
@@ -89,6 +89,9 @@ ROOM 默认按房间几何自动映射归一化位置，以听者为原点；`--
 
 `--room-late-db <dB>` 相对房间包调整晚场电平（−30 至 +6，缺省 0），直达声和早反射不变。
 耳机上觉得混响偏多时可先试 `-3` 或 `-6`；`room-check --late-db` 报告同一修正后的准备结果。
+`--room-source-levels <file>` 按源 ID 设置早反射和晚场发送的线性增益。例如配置文件
+`[{"id":3,"late_send_gain":0}]` 只关闭 3 号全频源的晚场。可用
+`mradm room-check room.json --room-source-levels levels.json` 核对结果。见[逐声源设置](../architecture/REALTIME_ROOM_RENDERING.md#逐声源早反射与晚场发送)。
 说明见[晚场电平](../architecture/REALTIME_ROOM_RENDERING.md#晚场电平)。
 
 `room-binaural` 另支持原生 48/96 kHz 房间处理。96 kHz 素材使用同采样率房间包，

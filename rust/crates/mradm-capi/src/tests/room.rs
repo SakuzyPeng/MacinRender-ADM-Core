@@ -91,6 +91,7 @@ impl Room {
             hrir_manifest: hrir.map_or(ptr::null(), |h| h.as_ptr()),
             metres_per_unit: 1.5,
             late_level_db: 0.0,
+            source_levels_json: ptr::null(),
         }
     }
 
@@ -500,6 +501,47 @@ fn late_levels_trim_the_room_and_switch_within_a_package() {
     .unwrap();
     assert_eq!(number(&quieter, "late_level_db"), -6.0);
     assert_eq!(string(&quieter, "room_hash"), string(&base, "room_hash"));
+    let levels = CString::new(r#"[{"id":3,"late_send_gain":0}]"#).unwrap();
+    let selected = adm_room_config_t {
+        source_levels_json: levels.as_ptr(),
+        ..room.config(None)
+    };
+    let report = inspect(&selected).1.unwrap();
+    assert_eq!(string(&report, "room_hash"), string(&base, "room_hash"));
+    let entry = &get(&report, "source_levels").as_array().unwrap()[0];
+    assert_eq!(number(entry, "id"), 3.);
+    assert_eq!(number(entry, "early_gain"), 1.);
+    assert_eq!(number(entry, "late_send_gain"), 0.);
+    let malformed = CString::new(r#"[{"id":1,"early_gain":-2}]"#).unwrap();
+    assert_eq!(
+        inspect(&adm_room_config_t {
+            source_levels_json: malformed.as_ptr(),
+            ..selected
+        })
+        .0,
+        INVALID_ARGUMENT
+    );
+    // A 1.52 caller provides only the original 40 bytes, including its global trim.
+    #[repr(C)]
+    struct Config152 {
+        size: u32,
+        reserved: u32,
+        room: *const adm_room_t,
+        hrir: *const std::ffi::c_char,
+        metres: f64,
+        late_db: f64,
+    }
+    let old = Config152 {
+        size: size_of::<Config152>() as u32,
+        reserved: 0,
+        room: room.room,
+        hrir: ptr::null(),
+        metres: 0.,
+        late_db: -4.,
+    };
+    let report = inspect(ptr::from_ref(&old).cast()).1.unwrap();
+    assert_eq!(number(&report, "late_level_db"), -4.);
+    assert_eq!(get(&report, "source_levels").as_array().unwrap().len(), 0);
     // Allocate exactly the v1.46 prefix, as a consumer built against that header would.
     #[repr(C)]
     struct LegacyConfig {

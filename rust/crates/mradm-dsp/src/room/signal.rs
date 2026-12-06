@@ -702,6 +702,9 @@ impl WorldTail {
                 "GPU late field requires realtime field kind",
             ));
         }
+        if group.room.field_buses() != 1 {
+            return Ok(());
+        }
         if let Some(backend) = factory.create_late(group.room.clone())? {
             group.gpu_late = Some(GpuLate {
                 backend,
@@ -727,7 +730,7 @@ impl WorldTail {
     }
     fn new_kind(room: Arc<PreparedRoom>, kind: TailKind) -> Result<Self> {
         let count = room.field_channels();
-        let inputs = room.field_inputs;
+        let inputs = room.field_buses();
         let stagger = room.quality.is_deferred() && count >= 8;
         let decoder_taps = room.decoder_hrir.output_taps;
         let point_decoder = kind != TailKind::Field && room.early_channels() == 2;
@@ -1193,11 +1196,16 @@ pub fn impulse(
     let mut direct = [0.; BLOCK * 2];
     let mut early = [0.; BLOCK * 2];
     let mut send = vec![0.; BLOCK * room.field_inputs];
+    let mut field_input = vec![0.; BLOCK * room.field_buses()];
     let mut late = [0.; BLOCK * 2];
     input[0] = 1.;
     for start in (0..frames).step_by(BLOCK) {
         emitter.process(&input, &wet_gain, &mut direct, &mut early, &mut send)?;
-        field.process(&send, &mut late)?;
+        field_input[..send.len()].copy_from_slice(&send);
+        if field_input.len() > send.len() {
+            field_input[send.len()..].copy_from_slice(&send);
+        }
+        field.process(&field_input, &mut late)?;
         for i in 0..BLOCK.min(frames - start) {
             result[(start + i) * 2] = (direct[i] + early[i]) + late[i];
             result[(start + i) * 2 + 1] = (direct[BLOCK + i] + early[BLOCK + i]) + late[BLOCK + i];

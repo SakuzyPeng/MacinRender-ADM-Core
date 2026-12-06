@@ -829,24 +829,36 @@ fn room_late_levels_reach_room_check_and_the_render() {
         4800,
         0.25,
     );
-    let render = |late: &str| {
-        let out = dir.file(&format!("room{late}.wav"));
-        let (code, text) = run(
-            &exe,
-            &[
-                "render",
-                "-i",
-                &input,
-                "-o",
-                &out,
-                "--renderer",
-                "room-binaural",
-                "--room",
-                manifest,
-                "--room-late-db",
-                late,
-            ],
-        );
+    let gains = dir.file("source-levels.json");
+    std::fs::write(&gains, r#"[{"id":1,"early_gain":0,"late_send_gain":0}]"#).unwrap();
+    let check = report(&["room-check", manifest, "--room-source-levels", &gains]);
+    let effective = check.as_object().unwrap()["source_levels"]
+        .as_array()
+        .unwrap();
+    assert_eq!(effective.len(), 1);
+    assert_eq!(
+        effective[0].as_object().unwrap()["early_gain"].as_f64(),
+        Some(0.)
+    );
+    let render = |late: &str, adjust_source: bool| {
+        let out = dir.file(&format!("room{late}-{adjust_source}.wav"));
+        let mut args = vec![
+            "render",
+            "-i",
+            &input,
+            "-o",
+            &out,
+            "--renderer",
+            "room-binaural",
+            "--room",
+            manifest,
+            "--room-late-db",
+            late,
+        ];
+        if adjust_source {
+            args.extend(["--room-source-levels", &gains]);
+        }
+        let (code, text) = run(&exe, &args);
         assert_eq!(code, 0, "{text}");
         let file = std::io::BufReader::new(std::fs::File::open(out).unwrap());
         let mut reader = mradm_wav::Reader::new(file).unwrap();
@@ -858,7 +870,8 @@ fn room_late_levels_reach_room_check_and_the_render() {
         assert!(samples.iter().all(|s| s.is_finite()));
         samples
     };
-    let (full, trimmed) = (render("0"), render("-6"));
+    let (full, trimmed) = (render("0", false), render("-6", false));
+    assert_ne!(full, render("0", true));
     assert_eq!(full.len(), trimmed.len());
     assert_ne!(full, trimmed, "the late level changes the rendered PCM");
 }

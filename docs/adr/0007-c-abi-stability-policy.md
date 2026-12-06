@@ -1,7 +1,7 @@
 # ADR 0007：C ABI 稳定性承诺与版本策略
 
-> 状态：已接受（已进入阶段 2，当前 ABI 为 stable v1.52）
-> 日期：2026-05-17（增量记录持续更新至 2026-12-04 的 v1.52）
+> 状态：已接受（已进入阶段 2，当前 ABI 为 stable v1.53）
+> 日期：2026-05-17（增量记录持续更新至 2026-12-05 的 v1.53）
 > 适用范围：`adm_c_api` 模块（`include/adm/c_api.h` 与 `src/adm_c_api/`），以及任何通过该 ABI 的下游绑定（GUI（图形用户界面）、Rust CLI、Python/Node/Swift 绑定）。`adm_core` 与 `adm_render*` 的 C++ 内部 API 不受本 ADR 约束。
 > 2026-10-16：[ADR 0021](0021-rust-primary-project.md) 保留本 ADR 的全部兼容规则；实现语言不属于承诺，`adm_c_api.cpp`、`noexcept` 与 CMake `SOVERSION` 等实现条款在 C ABI 迁移期改写。
 
@@ -92,6 +92,12 @@ C ABI 走 **两阶段稳定** 模型：
 - 修改 callback `adm_progress_cb` 形参或调用约定。
 - 修改宏 `ADM_API_VERSION_*` 的含义。
 - 删除导出函数（必须走 deprecation 流程，见下）。
+
+### v1.53（additive，ROOM 逐声源早反射与晚场发送）
+
+- `adm_room_config_t` 末尾追加借用的 UTF-8 指针 `source_levels_json`。64 位结构由 40 扩展到 48 字节。调用期间解析并保存增益，返回后调用方可释放文本。
+- 32 字节调用方使用标定电平。40 字节调用方继续读取 v1.52 的 `late_level_db`。两个版本的逐源增益都取 1。NULL 或空数组同样表示所有源使用标定电平。
+- 选项、创建流、检查和换房沿用现有入口，格式见[逐声源设置](../architecture/REALTIME_ROOM_RENDERING.md#逐声源早反射与晚场发送)。
 
 ### v1.52（additive，房间晚场电平）
 

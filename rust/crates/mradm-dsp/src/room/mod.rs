@@ -17,6 +17,7 @@ pub mod screen;
 pub mod session;
 pub mod signal;
 pub mod sofa;
+pub mod source_levels;
 pub mod spatial;
 mod spectral;
 pub mod surfaces;

@@ -25,6 +25,7 @@ pub struct PreparedRoom {
     pub field_inputs: usize,
     pub late_taps: usize,
     pub late_level_db: f64,
+    pub source_levels: Arc<super::source_levels::SourceLevels>,
     late_gain: f32,
     pub eq_scalar: Option<f32>,
     pub eq: Arc<LongFilters>,
@@ -151,14 +152,15 @@ impl PreparedRoom {
         hrir: Arc<HrirBank>,
         quality: Quality,
     ) -> Result<Self> {
-        Self::with_late_level(profile, hrir, quality, 0.)
+        Self::with_levels(profile, hrir, quality, 0., Arc::default())
     }
 
-    pub(super) fn with_late_level(
+    pub(super) fn with_levels(
         profile: Arc<RoomProfile>,
         hrir: Arc<HrirBank>,
         quality: Quality,
         late_level_db: f64,
+        source_levels: Arc<super::source_levels::SourceLevels>,
     ) -> Result<Self> {
         if hrir.quality != quality || hrir.policy != quality.fft() {
             return Err(Error::InvalidArgument(
@@ -274,7 +276,8 @@ impl PreparedRoom {
             profile.late_energy * libm::pow(10., late_level_db / 10.)
         };
         let late_gain = (late_energy / profile.late_directions.len() as f64).sqrt() as f32;
-        let (late, field_inputs, late_taps) = Self::prepare_late(&profile, quality, late_gain)?;
+        let (late, field_inputs, late_taps) =
+            Self::prepare_late(&profile, quality, late_gain, source_levels.independent())?;
         let kernel_taps = hrir.output_taps + FRACTIONAL_TAPS + band_taps - 2;
         let path_bucket_stride = (fft_length - kernel_taps + 1) / super::BLOCK * super::BLOCK;
         Ok(Self {
@@ -292,6 +295,7 @@ impl PreparedRoom {
             field_inputs,
             late_taps,
             late_level_db,
+            source_levels,
             late_gain,
             eq_scalar,
             eq,
@@ -306,6 +310,7 @@ impl PreparedRoom {
 
     pub(super) fn same_acoustics(&self, other: &Self) -> bool {
         self.profile.identity == other.profile.identity
+            && self.source_levels == other.source_levels
             && self.late_level_db.to_bits() == other.late_level_db.to_bits()
     }
 
@@ -352,10 +357,14 @@ impl PreparedRoom {
         profile: &RoomProfile,
         quality: Quality,
         late_gain: f32,
+        independent_levels: bool,
     ) -> Result<(Vec<Arc<LongFilters>>, usize, usize)> {
         let inputs = profile.field_inputs();
         let directions = profile.late_directions.len();
         let scatter_taps = profile.early_scatter.len() / (inputs * directions);
+        // A spatial field usually pre-sums scattering and reverberation into the same FIR.
+        // Distinct source sends need separate histories for these two independent signals.
+        let split = independent_levels && scatter_taps != 0;
         if quality != Quality::Light {
             let mut late = Vec::with_capacity(inputs * directions);
             let mut mixed = vec![
@@ -366,56 +375,57 @@ impl PreparedRoom {
                     profile.late_taps
                 }
             ];
-            for (i, direction) in profile.late.chunks_exact(profile.late_taps).enumerate() {
+            for (i, row) in profile.late.chunks_exact(profile.late_taps).enumerate() {
                 let impulse = if scatter_taps == 0 {
-                    direction
+                    row
                 } else {
-                    for (out, v) in mixed.iter_mut().zip(direction) {
+                    for (out, v) in mixed.iter_mut().zip(row) {
                         *out = v * late_gain;
                     }
-                    for (out, v) in mixed
-                        .iter_mut()
-                        .zip(&profile.early_scatter[i * scatter_taps..(i + 1) * scatter_taps])
-                    {
-                        *out += v;
+                    if !split {
+                        for (out, v) in mixed
+                            .iter_mut()
+                            .zip(&profile.early_scatter[i * scatter_taps..(i + 1) * scatter_taps])
+                        {
+                            *out += v;
+                        }
                     }
                     &mixed
                 };
                 late.push(LongFilters::with_policy(1, impulse, quality.fft())?);
             }
+            if split {
+                for row in profile.early_scatter.chunks_exact(scatter_taps) {
+                    late.push(LongFilters::with_policy(1, row, quality.fft())?);
+                }
+            }
             return Ok((late, inputs, profile.late_taps));
         }
-        // Light quality pre-mixes multi-anchor spatial fields into one shared
-        // directional field while preserving total reverberant and scatter energy.
         let mut combined = vec![0f32; directions * profile.late_taps];
+        let mut scatter = vec![0.; directions * scatter_taps];
         if inputs > 1 {
             Self::mix_anchors(&profile.late, &mut combined, late_gain);
             if scatter_taps > 0 {
-                let mut scatter = vec![0.; directions * scatter_taps];
                 Self::mix_anchors(&profile.early_scatter, &mut scatter, 1.);
-                for (row, scatter) in combined
-                    .chunks_exact_mut(profile.late_taps)
-                    .zip(scatter.chunks_exact(scatter_taps))
-                {
-                    for (out, &v) in row.iter_mut().zip(scatter) {
-                        *out += v;
-                    }
-                }
             }
         } else {
             combined.copy_from_slice(&profile.late);
             if scatter_taps > 0 {
-                for d in 0..directions {
-                    let row = &mut combined[d * profile.late_taps..(d + 1) * profile.late_taps];
-                    for v in row.iter_mut() {
-                        *v *= late_gain;
-                    }
-                    for (out, &v) in row[..scatter_taps]
-                        .iter_mut()
-                        .zip(&profile.early_scatter[d * scatter_taps..(d + 1) * scatter_taps])
-                    {
-                        *out += v;
-                    }
+                for v in &mut combined {
+                    *v *= late_gain;
+                }
+                scatter.copy_from_slice(&profile.early_scatter);
+            }
+        }
+        // Separate sends must keep early scatter even when it cancels the late
+        // waveform in the package mix. Trim the late FIR on its own energy.
+        if scatter_taps > 0 && !split {
+            for (row, early) in combined
+                .chunks_exact_mut(profile.late_taps)
+                .zip(scatter.chunks_exact(scatter_taps))
+            {
+                for (out, v) in row.iter_mut().zip(early) {
+                    *out += v;
                 }
             }
         }
@@ -441,6 +451,9 @@ impl PreparedRoom {
                 tail_sum = next;
                 cut -= 1;
             }
+            if split {
+                cut = cut.max(scatter_taps);
+            }
             let aligned = cut.div_ceil(super::BLOCK) * super::BLOCK;
             if aligned < profile.late_taps {
                 effective_taps = aligned;
@@ -453,7 +466,7 @@ impl PreparedRoom {
                     {
                         let u = (i + 1) as f64 / fade as f64;
                         let w = 0.5 * (1. + libm::cos(std::f64::consts::PI * u));
-                        *v = (f64::from(*v) * w) as f32;
+                        *v *= w as f32;
                     }
                 }
             }
@@ -465,6 +478,11 @@ impl PreparedRoom {
                 &row[..effective_taps],
                 quality.fft(),
             )?);
+        }
+        if split {
+            for row in scatter.chunks_exact(scatter_taps) {
+                late.push(LongFilters::with_policy(1, row, quality.fft())?);
+            }
         }
         Ok((late, 1, effective_taps))
     }
@@ -517,6 +535,9 @@ impl PreparedRoom {
     /// Channel count of the prepared early-field representation.
     pub fn early_channels(&self) -> usize {
         2
+    }
+    pub(crate) fn field_buses(&self) -> usize {
+        self.late.len() / self.field_channels()
     }
     pub(crate) fn field_channels(&self) -> usize {
         self.profile.late_directions.len()

@@ -99,6 +99,16 @@ impl RoomProfileHandle {
         })
     }
 
+    pub fn with_source_levels(&self, json: &[u8]) -> Result<Self> {
+        in_environment(|| {
+            let levels = mradm_dsp::room::source_levels::SourceLevels::parse(json)?;
+            Ok(Self {
+                package: self.package.with_source_levels(levels),
+                json: self.json.clone(),
+            })
+        })
+    }
+
     /// A second handle on the same loaded package. Returns `None` on allocation failure.
     pub fn share(&self) -> Option<*mut RoomProfileHandle> {
         let layout = std::alloc::Layout::new::<RoomProfileHandle>();
@@ -160,7 +170,7 @@ pub(crate) fn description(
         "room_manifest_version": if room.profile.calibration.is_some() { 2 } else { 1 },
         "kind":room.profile.kind(),
         "id":room.profile.id,"name":room.profile.name,"room_hash":room.profile.identity,
-        "late_level_db":room.late_level_db,
+        "late_level_db":room.late_level_db, "source_levels":room.source_levels.json(),
         "quality":room.quality.name(),"processing_policy":room.quality.policy(),
         "reflection_update_frames":room.quality.reflection_frames_at(room.profile.sample_rate),
         "reflection_pose_limit_degrees":room.quality.reflection_pose_degrees(),

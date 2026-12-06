@@ -227,15 +227,33 @@ impl Service for Engine {
         })
     }
 
-    fn load_room(&self, manifest: &[u8], late_db: f64) -> Result<RoomProfileHandle, Vec<u8>> {
-        match RoomProfileHandle::load(manifest).and_then(|profile| profile.with_late_level(late_db))
-        {
-            Ok(profile) => Ok(profile),
-            Err(error) => Err(mradm_ffi::api::room::error_code(&error)
+    fn load_room(
+        &self,
+        manifest: &[u8],
+        late_db: f64,
+        source_levels_path: Option<&[u8]>,
+    ) -> Result<RoomProfileHandle, Vec<u8>> {
+        let message = |error| {
+            mradm_ffi::api::room::error_code(&error)
                 .1
                 .as_bytes()
-                .to_vec()),
+                .to_vec()
+        };
+        let profile = RoomProfileHandle::load(manifest)
+            .and_then(|p| p.with_late_level(late_db))
+            .map_err(message)?;
+        let Some(path) = source_levels_path else {
+            return Ok(profile);
+        };
+        let mut bytes = Vec::new();
+        const MAX: u64 = mradm_dsp::room::source_levels::MAX_JSON_BYTES as u64;
+        std::fs::File::open(fs_path(path))
+            .and_then(|f| f.take(MAX + 1).read_to_end(&mut bytes))
+            .map_err(|e| format!("Cannot read ROOM source levels: {e}").into_bytes())?;
+        if bytes.len() as u64 > MAX {
+            return Err(b"ROOM source levels exceed 1 MiB".to_vec());
         }
+        profile.with_source_levels(&bytes).map_err(message)
     }
 
     fn render(
@@ -360,7 +378,7 @@ mod tests {
     #[test]
     fn missing_room_packages_report_the_loader_message() {
         let error = Engine
-            .load_room(b"/nonexistent/room.json", 0.0)
+            .load_room(b"/nonexistent/room.json", 0.0, None)
             .err()
             .unwrap();
         assert!(!error.is_empty());

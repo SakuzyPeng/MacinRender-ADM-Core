@@ -206,7 +206,7 @@
 /* ── Version macros ──────────────────────────────────────────────────────── */
 
 #define ADM_API_VERSION_MAJOR 1
-#define ADM_API_VERSION_MINOR 52
+#define ADM_API_VERSION_MINOR 53
 #define ADM_API_VERSION_PATCH 0
 #define ADM_API_VERSION ((ADM_API_VERSION_MAJOR * 10000) + (ADM_API_VERSION_MINOR * 100) + ADM_API_VERSION_PATCH)
 
@@ -1935,6 +1935,11 @@ typedef struct adm_room_config_t {
     const char* hrir_manifest; /* UTF-8 SOFA, HRIR or collection directory/index; NULL uses SOFA/package default */
     double metres_per_unit;    /* 0: automatic room mapping (default); [0.01, 100]: fixed metres/unit */
     double late_level_db;      /* v1.52: [-30, 6] dB relative to package late_energy; 0 when omitted by struct_size. */
+    /* v1.53: optional UTF-8 JSON array, e.g. [{"id":3,"late_send_gain":0}].
+     * early_gain and late_send_gain are independent linear gains [0,2], default 1.
+     * Source ID = file scene track (1-based) or Scene element_id. Full-range sources only.
+     * Borrowed during the call. NULL or [] selects unity for all sources. */
+    const char* source_levels_json;
 } adm_room_config_t;
 
 adm_error_code_t adm_room_load(adm_context_t* context, const char* manifest, adm_room_t** out) ADM_API_NOEXCEPT;

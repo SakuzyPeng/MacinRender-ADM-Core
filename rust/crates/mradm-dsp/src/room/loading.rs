@@ -10,6 +10,7 @@ use super::{
     quality::Quality,
     resources::{HrirData, RoomProfile, sha256},
     session::PreparedSet,
+    source_levels::SourceLevels,
 };
 use crate::{Error, Result};
 use std::{
@@ -67,6 +68,7 @@ pub struct Package {
     pub root: PathBuf,
     pub manifest: Arc<[u8]>,
     late_level_db: f64,
+    source_levels: Arc<SourceLevels>,
 }
 
 impl Package {
@@ -76,7 +78,21 @@ impl Package {
             root,
             manifest: manifest.into(),
             late_level_db: 0.,
+            source_levels: Arc::default(),
         }
+    }
+
+    pub fn with_source_levels(self: &Arc<Self>, levels: SourceLevels) -> Arc<Self> {
+        if *self.source_levels == levels {
+            return self.clone();
+        }
+        Arc::new(Self {
+            profile: self.profile.clone(),
+            root: self.root.clone(),
+            manifest: self.manifest.clone(),
+            late_level_db: self.late_level_db,
+            source_levels: Arc::new(levels),
+        })
     }
 
     /// Select an absolute trim relative to the manifest. All FIRs stay shared with the loaded profile.
@@ -91,6 +107,7 @@ impl Package {
             profile: Arc::clone(&self.profile),
             root: self.root.clone(),
             manifest: Arc::clone(&self.manifest),
+            source_levels: self.source_levels.clone(),
             late_level_db: if db == 0. { 0. } else { db },
         }))
     }
@@ -263,7 +280,15 @@ pub fn prepare(
     }
     let (length, _, _) = PreparedRoom::required_fft_for_quality(profile, &data, quality)?;
     type Cache = std::collections::BTreeMap<
-        (String, u64, String, Option<String>, usize, Quality),
+        (
+            String,
+            u64,
+            Vec<(u64, u32, u32)>,
+            String,
+            Option<String>,
+            usize,
+            Quality,
+        ),
         std::sync::Weak<PreparedSet>,
     >;
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
@@ -272,6 +297,7 @@ pub fn prepare(
     let key = (
         profile.identity.clone(),
         package.late_level_db.to_bits(),
+        package.source_levels.cache_key(),
         data.identity.clone(),
         hrir_binding_identity(&data)?,
         length,
@@ -294,11 +320,12 @@ pub fn prepare(
         }
         _ => Arc::new(HrirBank::with_quality(data, length, quality)?),
     };
-    let room = Arc::new(PreparedRoom::with_late_level(
+    let room = Arc::new(PreparedRoom::with_levels(
         profile.clone(),
         bank,
         quality,
         package.late_level_db,
+        package.source_levels.clone(),
     )?);
     let prepared = Arc::new(PreparedSet::new(room)?);
     let mut entries = cache

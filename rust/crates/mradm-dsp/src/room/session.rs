@@ -9,6 +9,7 @@ use super::{
     prepared::{PreparedRoom, ResponseWork},
     quality::Quality,
     signal::{self, Emitter, WorldTail},
+    source_levels::Gains,
     spatial::{MAX_SAMPLES, Shape},
 };
 use crate::{Error, Result, diffuse::DiffuseDelay};
@@ -877,6 +878,7 @@ impl Voice {
 }
 
 struct VoiceInput {
+    gains: Gains,
     screen: super::screen::Mapping,
     previous_screens: [bool; BLOCK],
     description: RoomDescription,
@@ -891,6 +893,7 @@ struct VoiceInput {
 impl Default for VoiceInput {
     fn default() -> Self {
         Self {
+            gains: Gains::default(),
             screen: super::screen::Mapping::default(),
             previous_screens: [false; BLOCK],
             description: RoomDescription::default(),
@@ -1307,12 +1310,30 @@ struct InstanceOutput {
     direct: [f32; 2 * BLOCK],
     wet: [f32; 2 * BLOCK],
 }
+/// Keep the unity path bit-identical, including the source-ID addition order.
+fn add_scaled(output: &mut [f32], input: &[f32], gain: f32) {
+    debug_assert_eq!(output.len(), input.len());
+    if gain == 1. {
+        for (out, v) in output.iter_mut().zip(input) {
+            *out += v;
+        }
+    } else if gain != 0. {
+        for (out, v) in output.iter_mut().zip(input) {
+            *out += v * gain;
+        }
+    }
+}
 impl InstanceOutput {
+    fn add_send(&mut self, voice: &Voice, gains: Gains) {
+        let (late, scatter) = self.send.split_at_mut(voice.send.len());
+        add_scaled(late, &voice.send, gains.late);
+        if !scatter.is_empty() {
+            add_scaled(scatter, &voice.send, gains.early);
+        }
+    }
     fn add_subwoofer_sends(&mut self, group: &Voices) {
         for sub in group.spatial_lfe.iter().filter(|s| s.started) {
-            for (out, sample) in self.send.iter_mut().zip(sub.voice.send.iter()) {
-                *out += sample;
-            }
+            self.add_send(&sub.voice, Gains::default());
         }
     }
     fn add_subwoofer_short(&mut self, group: &Voices) {
@@ -1349,9 +1370,7 @@ impl InstanceOutput {
                     }
                 }
             } else {
-                for (out, v) in self.send.iter_mut().zip(&group.voices[*index].send) {
-                    *out += v;
-                }
+                self.add_send(&group.voices[*index], slot.gains);
             }
         }
         self.add_subwoofer_sends(group);
@@ -1367,13 +1386,12 @@ impl InstanceOutput {
                 continue;
             }
             let voice = &group.voices[*index];
-            for i in 0..BLOCK {
-                for ear in 0..2 {
-                    let at = ear * BLOCK + i;
-                    self.direct[at] += voice.direct[at];
-                    self.wet[at] += voice.early[at];
-                }
-            }
+            add_scaled(&mut self.direct, &voice.direct, 1.);
+            add_scaled(
+                &mut self.wet,
+                &voice.early,
+                group.inputs[*index].gains.early,
+            );
         }
         self.add_subwoofer_short(group);
         for i in 0..BLOCK {
@@ -1405,17 +1423,10 @@ impl InstanceOutput {
                 }
             } else {
                 let voice = &group.voices[*index];
-                for (out, v) in self.send.iter_mut().zip(&voice.send) {
-                    *out += v;
-                }
-                for i in 0..BLOCK {
-                    for ear in 0..2 {
-                        let at = ear * BLOCK + i;
-                        self.direct[at] += voice.direct[at];
-                        if binaural_early {
-                            self.wet[at] += voice.early[at];
-                        }
-                    }
+                self.add_send(voice, slot.gains);
+                add_scaled(&mut self.direct, &voice.direct, 1.);
+                if binaural_early {
+                    add_scaled(&mut self.wet, &voice.early, slot.gains.early);
                 }
             }
         }
@@ -1591,7 +1602,7 @@ impl Instance {
             output: Arc::new(Mutex::new(InstanceOutput {
                 field: WorldTail::new_field(prepared.room.clone())?,
                 lfe: Long::new(prepared.lfe.clone())?,
-                send: vec![0.; BLOCK * prepared.room.field_inputs],
+                send: vec![0.; BLOCK * prepared.room.field_buses()],
                 lfe_input: [0.; BLOCK],
                 lfe_output: [0.; BLOCK],
                 direct: [0.; 2 * BLOCK],
@@ -1712,6 +1723,7 @@ impl Instance {
                 sub.samples.fill(0.);
             }
             for (input, slot) in group.inputs.iter_mut().zip(slots) {
+                input.gains = self.prepared.room.source_levels.get(slot.description.id);
                 input.description = slot.description;
                 input.screen = slot.screen;
                 input
