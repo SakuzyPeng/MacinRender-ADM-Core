@@ -47,24 +47,19 @@
  *   adm_preview_session_t + adm_create_preview_session /
  *   adm_preview_render_window / adm_destroy_preview_session.
  *
- * v1.9 新增（additive，SOVERSION 不变）：
- *   adm_apac_container_t + adm_render_options_set_apac_container.
+ * v1.9 新增：adm_apac_container_t + adm_render_options_set_apac_container.
  *
  * v1.10 新增（additive，SOVERSION 不变）：
  *   adm_progress_operation_t + adm_progress_event_v2_t + adm_progress_v2_cb,
  *   adm_render_file_ex2, adm_preview_render_window_v2.
  *
- * v1.11 新增（additive，SOVERSION 不变）：
- *   ADM_RENDERER_SAF_BINAURAL。
+ * v1.11 新增：ADM_RENDERER_SAF_BINAURAL。
  *
- * v1.12 新增（additive，SOVERSION 不变）：
- *   adm_render_support_matrix_json.
+ * v1.12 新增：adm_render_support_matrix_json.
  *
- * v1.13 新增（additive，SOVERSION 不变）：
- *   adm_export_file.
+ * v1.13 新增：adm_export_file.
  *
- * v1.14 新增（additive，SOVERSION 不变）：
- *   adm_render_options_set_iamf_layers.
+ * v1.14 新增：adm_render_options_set_iamf_layers.
  *
  * v1.15 新增（additive，SOVERSION 不变）：
  *   adm_monitor_t + adm_create_monitor / adm_destroy_monitor / adm_monitor_play /
