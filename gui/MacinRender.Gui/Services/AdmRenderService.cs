@@ -215,7 +215,15 @@ public sealed class AdmRenderService
         }
         else
         {
-            NativeMethods.adm_render_options_set_speaker_geometry(opts, s.SpeakerGeometry);
+            if (s.SpeakerGeometry >= AdmSpeakerGeometry.WindowsSpatialOff && NativeMethods.adm_api_version_minor() < 56)
+            {
+                return (AdmErrorCode.Unsupported, Localizer.Instance["WindowsGeometryVersion"]);
+            }
+            var rc = NativeMethods.adm_render_options_set_speaker_geometry(opts, s.SpeakerGeometry);
+            if (rc != AdmErrorCode.Ok)
+            {
+                return (rc, Localizer.Instance.Format("ErrorRenderFailed", rc));
+            }
         }
         // Older cores have only Standard mode and do not export this additive setter.
         if (s.TripleBalanceMode != AdmTripleBalanceMode.Standard)

@@ -1,7 +1,7 @@
 # ADR 0007：C ABI 稳定性承诺与版本策略
 
-> 状态：已接受（已进入阶段 2，当前 ABI 为 stable v1.55）
-> 日期：2026-05-17（增量记录持续更新至 2026-12-09 的 v1.55）
+> 状态：已接受（已进入阶段 2，当前 ABI 为 stable v1.56）
+> 日期：2026-05-17（增量记录持续更新至 2026-12-09 的 v1.56）
 > 适用范围：`adm_c_api` 模块（`include/adm/c_api.h` 与 `src/adm_c_api/`），以及任何通过该 ABI 的下游绑定（GUI（图形用户界面）、Rust CLI、Python/Node/Swift 绑定）。`adm_core` 与 `adm_render*` 的 C++ 内部 API 不受本 ADR 约束。
 > 2026-10-16：[ADR 0021](0021-rust-primary-project.md) 保留本 ADR 的全部兼容规则；实现语言不属于承诺，`adm_c_api.cpp`、`noexcept` 与 CMake `SOVERSION` 等实现条款在 C ABI 迁移期改写。
 
@@ -92,6 +92,10 @@ C ABI 走 **两阶段稳定** 模型：
 - 修改 callback `adm_progress_cb` 形参或调用约定。
 - 修改宏 `ADM_API_VERSION_*` 的含义。
 - 删除导出函数（必须走 deprecation 流程，见下）。
+
+### v1.56（additive，Windows 扬声器几何预设）
+
+`adm_speaker_geometry_t` 新增 `WINDOWS_SPATIAL_OFF=2`、`WINDOWS_SONIC=3`、`DOLBY_ATMOS_HEADPHONES=4`、`DTS_HEADPHONE_X=5`（前缀均为 `ADM_SPEAKER_GEOMETRY_`）。渲染选项和 Scene 配置复用原字段。0 和 1 仍表示 standard 和 apple，无效编号仍返回 `INVALID_ARGUMENT`。未新增符号，函数签名、POD 布局与 SOVERSION 均未改变。测量范围及未覆盖声道见 [Windows 扬声器几何](../architecture/WINDOWS_SPEAKER_GEOMETRY.md)。
 
 ### v1.55（additive，Triple Balance 输出几何）
 

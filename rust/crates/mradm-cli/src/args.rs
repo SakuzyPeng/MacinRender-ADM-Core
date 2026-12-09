@@ -197,6 +197,14 @@ const LAYOUT_RENDERER_HELP: &str =
     "Optional renderer filter: ear, saf, triple-balance, hoa, saf-binaural";
 const ROOM_QUALITY_HELP: &str = "Room quality: exact (default), realtime (full acoustics, higher load), light (simplified reflections and reverb, lower load)";
 
+fn geometry_option() -> Opt {
+    opt(
+        "--speaker-geometry",
+        Kind::Member(mradm_scene::layouts::Geometry::PRESET_NAMES),
+        "Output speaker direction preset for EAR/SAF/Triple Balance (no OS format change or HRTF)",
+    )
+}
+
 fn render() -> Sub {
     use Kind::*;
     let options = vec![
@@ -354,12 +362,7 @@ fn render() -> Sub {
             Text,
             "Write effective ADM semantic report JSON after applying policy",
         ),
-        opt(
-            "--speaker-geometry",
-            Member(&["standard", "apple"]),
-            "Output speaker coordinates for EAR/SAF/Triple Balance: standard (existing project/ADM geometry) or \
-             apple (CoreAudio fixed geometry); Apple renderer always uses apple",
-        )
+        geometry_option()
         .excludes("--speaker-geometry-file"),
         opt(
             "--speaker-geometry-file",
@@ -487,6 +490,7 @@ fn subcommands() -> Vec<Sub> {
                 opt("layout", Text, "Loudspeaker layout, e.g. 7.1.4")
                     .positional()
                     .required(),
+                geometry_option(),
             ],
         },
         Sub {

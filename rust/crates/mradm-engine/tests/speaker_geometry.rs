@@ -185,3 +185,148 @@ fn height_overrides_preserve_nominal_labels_and_lfe() {
         }
     }
 }
+
+/// Frozen 7.1.4 directions converted from GetStaticObjectPosition after verifying each
+/// active format on Windows 11 build 26200. See docs/architecture/WINDOWS_SPEAKER_GEOMETRY.md.
+const WINDOWS: [(&str, &[u8]); 4] = [
+    (
+        "windows-spatial-off",
+        include_bytes!("speaker-geometry-v1/windows-spatial-off.json"),
+    ),
+    (
+        "windows-sonic",
+        include_bytes!("speaker-geometry-v1/windows-sonic.json"),
+    ),
+    (
+        "dolby-atmos-headphones",
+        include_bytes!("speaker-geometry-v1/dolby-atmos-headphones.json"),
+    ),
+    (
+        "dts-headphone-x",
+        include_bytes!("speaker-geometry-v1/dts-headphone-x.json"),
+    ),
+];
+
+fn windows_source(dir: &Dir) -> std::path::PathBuf {
+    use mradm_testkit::adm::{cartesian, cartesian_position, objects_block, x, y, z};
+    single_input(
+        dir,
+        Single::objects(vec![objects_block([
+            cartesian(true),
+            cartesian_position([x(-0.93f32), y(0.25f32), z(0.64f32)]),
+        ])]),
+        48000,
+        4096,
+    )
+}
+
+#[test]
+fn windows_presets_match_exported_measurements_and_render_identical_pcm() {
+    let dir = scratch("windows-geometry");
+    let input = windows_source(&dir);
+    for (i, (name, json)) in WINDOWS.iter().enumerate() {
+        let preset = Geometry::from_preset_id(2 + i as u32).unwrap();
+        let measured = parse(json).unwrap();
+        assert_eq!(preset.name(), *name);
+        assert_eq!(
+            Geometry::from_preset_name(name.as_bytes()),
+            Some(preset.clone())
+        );
+        assert_eq!(
+            parse(
+                mradm_engine::speaker_geometry::template_for("7.1.4", &preset)
+                    .unwrap()
+                    .as_bytes()
+            )
+            .unwrap(),
+            measured
+        );
+        for selection in [Selection::Ear, Selection::Saf, Selection::TripleBalance] {
+            let mut r = request(&input, &dir.file("out.wav"), selection, "7.1.4");
+            let standard = render(r.clone()).1.samples;
+            r.geometry = measured.clone();
+            let expected = render(r.clone()).1.samples;
+            r.geometry = preset.clone();
+            let (run, named) = render(r);
+            assert!(
+                named.samples == expected && expected != standard,
+                "{name} {selection:?}"
+            );
+            assert!(
+                run.logs
+                    .iter()
+                    .any(|(_, _, m)| m == &format!("speaker geometry: {name}"))
+            );
+        }
+    }
+}
+
+#[test]
+fn windows_presets_keep_unmeasured_channels_nominal_and_report_them() {
+    let dir = scratch("windows-geometry-extended");
+    let input = windows_source(&dir);
+    for (name, _) in WINDOWS {
+        let preset = Geometry::from_preset_name(name.as_bytes()).unwrap();
+        for (id, unmeasured) in [
+            ("5.1", &[][..]),
+            ("5.1.2", &[]),
+            ("5.1.4", &[]),
+            ("7.1", &[]),
+            ("9.1.4", &["M+070", "M-070"]),
+            ("9.1.6", &["M+070", "M-070", "U+110", "U-110"]),
+            (
+                "22.2",
+                &[
+                    "M+060", "M-060", "U+000", "T+000", "U+090", "U-090", "U+180", "B+000",
+                ],
+            ),
+        ] {
+            let canonical = mradm_engine::request::canonical_layout(id.as_bytes()).unwrap();
+            let base = layouts::find(canonical, &Geometry::Standard).unwrap();
+            let selected = layouts::find(canonical, &preset).unwrap();
+            let external = parse(
+                mradm_engine::speaker_geometry::template_for(id, &preset)
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(base.speakers.len(), selected.speakers.len());
+            for (a, b) in selected.speakers.iter().zip(&base.speakers) {
+                assert_eq!((a.label, a.is_lfe), (b.label, b.is_lfe));
+                if a.is_lfe || unmeasured.contains(&a.label) {
+                    assert_eq!(a, b, "{name} {id} {}", a.label);
+                }
+            }
+            for backend in [Selection::Ear, Selection::Saf, Selection::TripleBalance] {
+                if backend == Selection::TripleBalance && !matches!(id, "9.1.6" | "22.2") {
+                    continue;
+                }
+                let mut r = request(&input, &dir.file("out.wav"), backend, id);
+                r.geometry = preset.clone();
+                let (run, pcm) = render(r.clone());
+                let notes = run
+                    .logs
+                    .iter()
+                    .filter(|(_, _, m)| m.contains("No measured Windows static direction"))
+                    .map(|(_, _, m)| m.as_str())
+                    .collect::<Vec<_>>();
+                if unmeasured.is_empty() {
+                    assert!(notes.is_empty());
+                } else {
+                    assert_eq!(
+                        notes,
+                        [format!(
+                            "No measured Windows static direction for {}. Using standard coordinates.",
+                            unmeasured.join(", ")
+                        )]
+                    );
+                }
+                r.geometry = external.clone();
+                assert!(
+                    render(r).1.samples == pcm.samples,
+                    "{name} {id} {backend:?}"
+                );
+            }
+        }
+    }
+}

@@ -89,6 +89,10 @@ fn dynamic_22_2_objects_use_the_selected_height_geometry() {
     for (geometry, bottom_left) in [
         (Geometry::Standard, [-0.612_372_4, -0.5, -0.612_372_4]),
         (Geometry::Apple, [-0.683_012_7, -0.258_819_04, -0.683_012_7]),
+        (
+            Geometry::from_preset_name(b"dts-headphone-x").unwrap(),
+            [-0.5, -std::f32::consts::FRAC_1_SQRT_2, -0.5],
+        ),
     ] {
         let bed = Bed::new("9+10+3", 24, geometry.clone()).unwrap();
         for (speaker, slot, expected) in

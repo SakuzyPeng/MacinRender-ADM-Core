@@ -53,7 +53,14 @@ public partial class MainWindowViewModel : ObservableObject
     public ObservableCollection<CodecOption> Codecs { get; } = new();
     public ObservableCollection<ContainerDef> Containers { get; } = new();
     public ObservableCollection<SpeakerGeometryOption> SpeakerGeometries { get; } =
-        new() { StandardSpeakerGeometry, AppleSpeakerGeometry };
+        new()
+        {
+            StandardSpeakerGeometry, AppleSpeakerGeometry,
+            new("", AdmSpeakerGeometry.WindowsSpatialOff),
+            new("Windows Sonic for Headphones", AdmSpeakerGeometry.WindowsSonic),
+            new("Dolby Atmos for Headphones", AdmSpeakerGeometry.DolbyAtmosHeadphones),
+            new("DTS Headphone:X", AdmSpeakerGeometry.DtsHeadphoneX),
+        };
     public ObservableCollection<TripleBalanceModeDef> TripleBalanceModes => OutputModel.TripleBalanceModes;
 
     [ObservableProperty]
@@ -180,6 +187,10 @@ public partial class MainWindowViewModel : ObservableObject
     // 语言切换时刷新非 DynamicResource 绑定的 VM 文案(计算属性 + 状态栏 + 码率标签)。
     private void OnLanguageChanged()
     {
+        foreach (var option in SpeakerGeometries)
+        {
+            option.RefreshLanguage();
+        }
         OnPropertyChanged(nameof(ActionButtonText));
         SetStatus(_statusKey, _statusArgs);
         UpdateSubOptions();

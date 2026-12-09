@@ -12,7 +12,7 @@ and `include/adm/c_api.h` plus [ADR 0007](../adr/0007-c-abi-stability-policy.md)
 | `inspect` | Print ADM or auto-detected channel-bed scene metadata; can write a semantic-policy template |
 | `backends` | List renderer backends, capabilities, and supported layouts |
 | `layouts` | Show the final channel order for an output format, optionally filtered by renderer |
-| `speaker-geometry-template <layout>` | Print an editable JSON template with speaker directions for an existing multichannel layout |
+| `speaker-geometry-template <layout> [--speaker-geometry <preset>]` | Print all effective speaker directions as editable JSON. Defaults to standard geometry |
 | `input-layouts` | List ordinary multichannel input presets and label geometry |
 | `formats` | List output container formats with availability and constraints (channels, sample rate, bit depth, bitrate) |
 | `export` | Write a new ADM BWF with semantic-policy overrides applied (source PCM reused, no re-render) |
@@ -153,8 +153,10 @@ EAR / SAF output-speaker geometry is selectable with `--speaker-geometry standar
 preserves the existing project / ADM nominal coordinates. `apple` uses CoreAudio's fixed coordinates for `5.1`, `7.1`,
 `5.1.2`, `5.1.4`, `7.1.4`, `9.1.6`, and `22.2` (`5.1` is coordinate-identical). CoreAudio has no matching fixed
 profile for project `9.1.4` or internal speaker stereo, so those combinations return unsupported instead of silently
-falling back. The Apple renderer always uses CoreAudio geometry and ignores this option. LFE does not participate in
+falling back. The Apple renderer always uses CoreAudio geometry and ignores the standard/apple preset choice. LFE does not participate in
 the geometry switch.
+
+EAR, SAF VBAP and Triple Balance also accept four measured Windows direction presets on both macOS and Windows: `windows-spatial-off`, `windows-sonic`, `dolby-atmos-headphones` and `dts-headphone-x`. Select one with `--speaker-geometry` or export its full coordinates with `mradm speaker-geometry-template 7.1.4 --speaker-geometry windows-sonic`. Roles without a measured static counterpart in 9.x and 22.2 retain their nominal directions and are listed in the file render logs. See the [measurement and channel mapping table](../architecture/WINDOWS_SPEAKER_GEOMETRY.md). These presets do not change system settings or apply headphone virtualization. Selecting them with Apple, binaural or HOA rendering returns an unsupported-option error.
 
 **Rendering for measured speaker positions.** Export the nominal coordinates for an existing multichannel layout, edit the directions as seen from the listening position, then use the file with EAR, SAF VBAP or Triple Balance. Azimuth is 0° straight ahead and positive to the left, within [−180°, 180°]. Elevation is positive upwards, within [−90°, 90°].
 
@@ -228,7 +230,7 @@ Common differences:
 | `--input-channels <csv>` | Custom ordinary-input labels in exact file-channel order; choose this or an explicit `--input-layout` | Off |
 | `--output-layout <layout>` | Output semantic/layout: `binaural`, a multichannel layout, or `hoa3` | `binaural` |
 | `--speaker-geometry-file <json>` | Measured directions for the selected EAR / SAF / Triple Balance speaker layout | none |
-| `--speaker-geometry standard\|apple` | EAR / SAF / Triple Balance output-speaker coordinates. The Apple backend uses fixed CoreAudio geometry | `standard` |
+| `--speaker-geometry <preset>` | Standard, Apple or one of four Windows direction presets. The Apple backend uses fixed CoreAudio geometry | `standard` |
 | `--direct-speakers-routing auto\|label\|position\|matrix` | Native, label, position, or custom label-matrix DirectSpeakers routing | `auto` |
 | `--direct-speakers-matrix <path>` | Strict v1 sparse-matrix JSON required by `matrix` mode | Off |
 | `--output-bit-depth f32\|i24\|i16` | WAV output bit depth (CAF is fixed float32 and rejects `i24` / `i16`; FLAC is fixed 24-bit / up to 8 channels) | `f32` |

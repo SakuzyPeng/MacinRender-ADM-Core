@@ -6,10 +6,14 @@
 #error "unexpected C ABI major version"
 #endif
 
-#if ADM_API_VERSION_MINOR != 55
+#if ADM_API_VERSION_MINOR != 56
 #error "unexpected C ABI minor version"
 #endif
 
+_Static_assert(ADM_SPEAKER_GEOMETRY_WINDOWS_SPATIAL_OFF == 2, "v1.56 Windows spatial off geometry");
+_Static_assert(ADM_SPEAKER_GEOMETRY_WINDOWS_SONIC == 3, "v1.56 Windows Sonic geometry");
+_Static_assert(ADM_SPEAKER_GEOMETRY_DOLBY_ATMOS_HEADPHONES == 4, "v1.56 Dolby Atmos for Headphones geometry");
+_Static_assert(ADM_SPEAKER_GEOMETRY_DTS_HEADPHONE_X == 5, "v1.56 DTS Headphone:X geometry");
 _Static_assert(sizeof(adm_osc_head_tracking_state_t) == sizeof(int), "OSC enum representation");
 _Static_assert(ADM_RENDERER_ROOM_BINAURAL == 8, "room backend appends its renderer value");
 _Static_assert(sizeof(adm_room_config_t) == 48, "room configuration on supported 64-bit platforms");

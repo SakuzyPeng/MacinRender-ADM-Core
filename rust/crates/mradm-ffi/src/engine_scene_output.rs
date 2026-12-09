@@ -60,19 +60,14 @@ impl EngineSceneOutput {
         let layout = String::from_utf8_lossy(layout).into_owned();
         let (_, channels) = stream.stream.output_format();
         let device = if kind == KIND_SYSTEM_SPATIAL {
-            let geometry = if geometry == 1 {
-                Geometry::Apple
-            } else {
-                Geometry::Standard
-            };
-            if layouts::find(&layout, &geometry)
-                .is_none_or(|l| l.speakers.len() != channels as usize)
+            let preset = Geometry::from_preset_id(geometry)
+                .ok_or_else(|| invalid("Invalid speaker geometry preset"))?;
+            if layouts::find(&layout, &preset).is_none_or(|l| l.speakers.len() != channels as usize)
             {
                 return Err(invalid(
                     "Scene output layout does not match the rendered channels",
                 ));
             }
-            let geometry = u32::from(geometry == Geometry::Apple);
             devices.open(SYSTEM_SPATIAL, &layout, geometry, b"")?
         } else {
             if kind == KIND_STEREO && channels != 2 {

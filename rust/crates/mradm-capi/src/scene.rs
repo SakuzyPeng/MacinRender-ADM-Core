@@ -614,12 +614,17 @@ unsafe fn renderer_config(
         ));
     }
     let input = unsafe { config.read_unaligned() };
+    let Some(geometry) = Geometry::from_preset_id(input.speaker_geometry as u32) else {
+        return Err(invalid(
+            1,
+            "invalid live Scene renderer configuration value",
+        ));
+    };
     let renderer = input.renderer;
     if !matches!(
         renderer,
         RENDERER_SAF | RENDERER_SAF_BINAURAL | RENDERER_TRIPLE_BALANCE | RENDERER_ROOM_BINAURAL
-    ) || !(0..=1).contains(&input.speaker_geometry)
-        || !(0..=2).contains(&input.speaker_spread_mode)
+    ) || !(0..=2).contains(&input.speaker_spread_mode)
         || !(0..=3).contains(&input.binaural_spread_mode)
         || !(0..=1).contains(&input.lfe_routing_mode)
         || input.object_smoothing_frames > 48000
@@ -630,7 +635,13 @@ unsafe fn renderer_config(
         ));
     }
     let binaural = renderer == RENDERER_SAF_BINAURAL || renderer == RENDERER_ROOM_BINAURAL;
-    let layout = unsafe { text(input.output_layout) };
+    let mut layout = unsafe { text(input.output_layout) };
+    if matches!(geometry, Geometry::Windows(_))
+        && !layout.is_empty()
+        && let Some(id) = mradm_engine::request::canonical_layout(layout)
+    {
+        layout = id.as_bytes();
+    }
     let sofa = unsafe { text(input.sofa_path) };
     if !binaural && layout.is_empty() {
         return Err(invalid(
@@ -664,11 +675,7 @@ unsafe fn renderer_config(
             layout
         }])?,
         sofa: concat(&[sofa])?,
-        geometry: if input.speaker_geometry == 1 {
-            Geometry::Apple
-        } else {
-            Geometry::Standard
-        },
+        geometry,
         speaker_spread: input.speaker_spread_mode as u32,
         binaural_spread: input.binaural_spread_mode as u32,
         split_power: input.lfe_routing_mode == 1,
@@ -1942,7 +1949,9 @@ pub unsafe extern "C" fn adm_create_scene_output(
         return INVALID_ARGUMENT;
     }
     let c = unsafe { config.read_unaligned() };
-    if !(0..=OUTPUT_NULL).contains(&c.kind) || !(0..=1).contains(&c.speaker_geometry) {
+    if !(0..=OUTPUT_NULL).contains(&c.kind)
+        || Geometry::from_preset_id(c.speaker_geometry as u32).is_none()
+    {
         return INVALID_ARGUMENT;
     }
     let s = unsafe { &*stream };

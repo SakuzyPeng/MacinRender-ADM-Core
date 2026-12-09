@@ -1,0 +1,17 @@
+{
+  "schema": "mradm.speaker-geometry.v1",
+  "output_layout": "7.1.4",
+  "speakers": [
+    {"label": "M+030", "azimuth": 26.0, "elevation": 0.0},
+    {"label": "M-030", "azimuth": -26.0, "elevation": 0.0},
+    {"label": "M+000", "azimuth": 0.0, "elevation": 0.0},
+    {"label": "M+090", "azimuth": 90.0, "elevation": 0.0},
+    {"label": "M-090", "azimuth": -90.0, "elevation": 0.0},
+    {"label": "M+135", "azimuth": 142.5, "elevation": 0.0},
+    {"label": "M-135", "azimuth": -142.5, "elevation": 0.0},
+    {"label": "U+045", "azimuth": 45.0, "elevation": 45.0},
+    {"label": "U-045", "azimuth": -45.0, "elevation": 45.0},
+    {"label": "U+135", "azimuth": 135.0, "elevation": 45.0},
+    {"label": "U-135", "azimuth": -135.0, "elevation": 45.0}
+  ]
+}

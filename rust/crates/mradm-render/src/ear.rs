@@ -158,10 +158,10 @@ pub fn layout(layout_id: &[u8], geometry: &Geometry) -> Result<Layout, Error> {
         let id = std::str::from_utf8(layout_id).ok();
         if *geometry != Geometry::Standard {
             let Some(effective) = id.and_then(|id| layouts::find(id, geometry)) else {
-                let name = if *geometry == Geometry::Apple {
-                    "Apple"
-                } else {
-                    "Custom"
+                let name = match geometry {
+                    Geometry::Apple => "Apple",
+                    Geometry::Custom(_) => "Custom",
+                    _ => geometry.name(),
                 };
                 return Err(Failure::Unsupported(
                     [

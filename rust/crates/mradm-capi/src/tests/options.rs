@@ -15,7 +15,7 @@ fn the_version_is_the_header_version() {
             adm_api_version_minor(),
             adm_api_version_patch()
         ),
-        (1, 55, 0)
+        (1, 56, 0)
     );
 }
 
@@ -107,7 +107,7 @@ fn setters_check_their_ranges() {
     cases.extend(enumerated(
         "speaker_geometry",
         adm_render_options_set_speaker_geometry,
-        &[1, 0],
+        &[1, 2, 3, 4, 5, 0],
     ));
     cases.extend(enumerated(
         "routing",
@@ -348,5 +348,40 @@ fn custom_speaker_geometry_is_snapshot_owned_and_failure_preserves_it() {
             OK
         );
         assert_eq!(snapshot(&*o.0), Geometry::Standard);
+    }
+}
+
+#[test]
+fn windows_geometry_ids_are_preserved_in_render_and_preview_requests() {
+    let o = Options::new();
+    for (i, key) in [
+        "windows-spatial-off",
+        "windows-sonic",
+        "dolby-atmos-headphones",
+        "dts-headphone-x",
+    ]
+    .iter()
+    .enumerate()
+    {
+        unsafe {
+            assert_eq!(
+                adm_render_options_set_speaker_geometry(o.0, 2 + i as i32),
+                OK
+            );
+            assert_eq!(
+                adm_render_options_set_speaker_geometry(o.0, 6),
+                INVALID_ARGUMENT
+            );
+            let preview = (*o.0).duplicate().unwrap();
+            assert_eq!(
+                preview
+                    .engine_request(b"in.wav", None)
+                    .unwrap()
+                    .unwrap()
+                    .geometry
+                    .name(),
+                *key
+            );
+        }
     }
 }

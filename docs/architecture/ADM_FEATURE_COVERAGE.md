@@ -273,7 +273,7 @@ LUFS / 空间 True Peak 测量缓冲中剥离，并由独立 mono True Peak trac
 | **decorrelator / diffuse bus** | ✅ EAR 已实现 BS.2127 去相关 FIR + 延迟补偿（M4）；HOA encode 使用 divergence-aware 逐系数 32-tap diffuse decorrelator；VBAP 忽略 ADM `diffuse` | — |
 | **reverb / room simulation** | ❌ 未实现 | 可作为可选后处理，不应默认改变 ADM 合规渲染结果 |
 | **扬声器布局统一** | ✅ EAR / SAF VBAP 共用项目内置布局表；对外均显示 8 个 speaker layouts（内部另保留 `0+2+0`） | 后续可增加配置文件或插件式布局源 |
-| **输出扬声器几何 profile** | ✅ EAR / SAF（C ABI v1.54）和 Triple Balance（v1.55）支持 `standard`、`apple` 及覆盖非 LFE 音箱实测方向的 JSON，CLI 与批渲染 GUI 共用相同配置。Apple 后端固定 CoreAudio | profile 只改变非 LFE 有效输出坐标，不改变 ADM 输入语义或声道顺序 |
+| **输出扬声器几何 profile** | ✅ EAR / SAF（C ABI v1.54）和 Triple Balance（v1.55）支持 `standard`、`apple`、[四套 Windows 方向预设](WINDOWS_SPEAKER_GEOMETRY.md)（v1.56）及覆盖非 LFE 音箱实测方向的 JSON，CLI 与批渲染 GUI 共用相同配置。Apple 后端固定 CoreAudio | profile 只改变非 LFE 有效输出坐标，不改变 ADM 输入语义或声道顺序 |
 | **DirectSpeakers 路由与自定义标签矩阵** | ✅ `RenderOptions::direct_speakers_routing_mode` / CLI `--direct-speakers-routing`；C ABI v1.32 提供 `label` / `position`，v1.34 追加 `matrix` 与 path/JSON 配置；EAR、SAF、Apple 扬声器支持矩阵 | `matrix` 将每个非 LFE 输入标签按 `sqrt(weight/sum)` 分配到一个或多个输出标签，要求严格布局绑定与完整覆盖；LFE 始终优先走专用路径；binaural/HOA 拒绝矩阵 |
 | **ADM `headLocked` / 头追踪** | ✅ Objects、DirectSpeakers、HOA 读取/inspect/策略/写回；SAF 与 Apple binaural 离线及实时按活动 block 生效；C ABI v1.33 支持可选 live override | scene-relative=`false`、head-relative=`true`；扬声器后端不做听者旋转，仅保留元数据；系统空间音频监听不传递逐对象状态 |
 | **VBAP 内置布局** | ✅ 通道顺序和 LFE 位置已校对；SAF 支持 `5.1.2` / `9.1.4` / `9.1.6` 等项目内置输出布局 | — |

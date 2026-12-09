@@ -18,7 +18,7 @@ GUI 批量渲染通过相同的能力查询和枚举显示 Triple Balance。`aut
 
 ## 扬声器几何
 
-`standard` 保留参考房间和既有 PCM。选 `apple` 使用项目内置的 CoreAudio 方位角和仰角，在 macOS、Windows 上均可使用。实测布局复用与 EAR、SAF 相同的 [JSON 模板与文件选项](../guides/CLI_USAGE.md)。桌面端批渲染可同时选择 Triple Balance 模式和扬声器几何。
+`standard` 保留参考房间和既有 PCM。选 `apple` 使用项目内置的 CoreAudio 方位角和仰角，在 macOS、Windows 上均可使用。另可选择四套 [Windows 方向预设](WINDOWS_SPEAKER_GEOMETRY.md)，包括 9.1.6 和 22.2 的已测声道。实测布局复用与 EAR、SAF 相同的 [JSON 模板与文件选项](../guides/CLI_USAGE.md)。桌面端批渲染可同时选择 Triple Balance 模式和扬声器几何。
 
 ```sh
 mradm speaker-geometry-template 7.1.4 > speakers.json
@@ -28,7 +28,7 @@ mradm render -i input.wav -o output.wav --renderer triple-balance --output-layou
 
 对象的 XYZ 是矩形房间坐标。例如 7.1.4 的左前角对应标称方位 +30°。渲染器把房间节点与同一声道的标称方向、实际方向配对。它用标称方向的凸包划分三角区域，在每个区域内将对象方向从房间换算到标称声学方向，再按实际扬声器方向换回参考房间。这个换算保留原点及 `max(|X|, |Y|, |Z|)`。7.1.4、9.1.6 没有下层，换算到地平线下的方向投影回水平面。没有实体音箱的极点仅辅助坐标换算，不增加输出声道。导致区域退化或交叠的摆位会报错，Scene 切换失败时保留当前渲染器。
 
-换算只作用于对象位置目标，发生在原有平滑、量化和尺寸计算之前。对象尺寸、控制时钟、去相关、7.1.2 bed 和 LFE 路由均沿用原模式。只更改摆位时不会调整距离、延时或电平，也不修改输入 ADM。选择 Apple 或自定义几何后，语义报告会列出实际扬声器方向，每个 Cartesian 事件分别记录原始 `target_xyz` 和换算后的 `reference_room_target_xyz`。非标准几何是本项目的扩展，参考 PCM 对照仍以 `standard` 为准。
+换算只作用于对象位置目标，发生在原有平滑、量化和尺寸计算之前。对象尺寸、控制时钟、去相关、7.1.2 bed 和 LFE 路由均沿用原模式。只更改摆位时不会调整距离、延时或电平，也不修改输入 ADM。选择非标准几何后，语义报告会列出实际扬声器方向，每个 Cartesian 事件分别记录原始 `target_xyz` 和换算后的 `reference_room_target_xyz`。非标准几何是本项目的扩展，参考 PCM 对照仍以 `standard` 为准。
 
 ## D mode
 

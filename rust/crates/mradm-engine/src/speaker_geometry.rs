@@ -137,31 +137,53 @@ pub(crate) fn validate(
     renderer: Selection,
     layout: &[u8],
 ) -> Result<(), Error> {
-    if let Geometry::Custom(profile) = geometry {
-        if !matches!(
+    if matches!(geometry, Geometry::Custom(_) | Geometry::Windows(_))
+        && !matches!(
             renderer,
             Selection::Ear | Selection::Saf | Selection::TripleBalance
-        ) {
-            return Err(Error::new(
-                code::UNSUPPORTED,
-                "Custom speaker geometry requires EAR, SAF VBAP or Triple Balance loudspeaker output",
-                "",
-            ));
-        }
-        if profile.id.as_bytes() != layout && canonical_layout(layout) != Some(profile.id) {
-            return Err(invalid(format!(
-                "Speaker geometry for '{}' cannot be used with output layout '{}'",
-                profile.id,
-                String::from_utf8_lossy(layout)
-            )));
-        }
+        )
+    {
+        let source = if matches!(geometry, Geometry::Custom(_)) {
+            "Custom speaker geometry".to_owned()
+        } else {
+            format!("Speaker geometry '{}'", geometry.name())
+        };
+        return Err(Error::new(
+            code::UNSUPPORTED,
+            format!("{source} requires EAR, SAF VBAP or Triple Balance loudspeaker output"),
+            "",
+        ));
+    }
+    if let Geometry::Custom(profile) = geometry
+        && profile.id.as_bytes() != layout
+        && canonical_layout(layout) != Some(profile.id)
+    {
+        return Err(invalid(format!(
+            "Speaker geometry for '{}' cannot be used with output layout '{}'",
+            profile.id,
+            String::from_utf8_lossy(layout)
+        )));
     }
     Ok(())
 }
 
 /// An editable complete profile in output-channel order, excluding the LFE channels.
 pub fn template(id: &str) -> Result<String, Error> {
-    let layout = standard(id)?;
+    template_for(id, &Geometry::Standard)
+}
+
+pub fn template_for(id: &str, geometry: &Geometry) -> Result<String, Error> {
+    let nominal = standard(id)?;
+    let layout = layouts::find(nominal.id, geometry).ok_or_else(|| {
+        Error::new(
+            code::UNSUPPORTED,
+            format!(
+                "Speaker geometry '{}' is unavailable for {id}",
+                geometry.name()
+            ),
+            "speaker geometry",
+        )
+    })?;
     let speakers = layout
         .speakers
         .iter()

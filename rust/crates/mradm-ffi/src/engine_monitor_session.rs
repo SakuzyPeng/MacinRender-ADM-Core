@@ -244,7 +244,7 @@ impl SessionHost for ShellHost {
         let (kind, layout, geometry, id) = device_choice(
             choice.system_spatial && devices.system_spatial(),
             &r.output_layout,
-            r.geometry == mradm_scene::layouts::Geometry::Apple,
+            r.geometry.preset_id().unwrap_or(0),
             device_id,
         );
         let device = devices.open(kind, &layout, geometry, id);
@@ -304,14 +304,14 @@ impl HptfDesign for Design {
 fn device_choice<'a>(
     system_spatial: bool,
     output_layout: &str,
-    apple_geometry: bool,
+    geometry: u32,
     device_id: &'a [u8],
 ) -> (u32, String, u32, &'a [u8]) {
     if system_spatial {
         (
             SYSTEM_SPATIAL,
             normalize_output_layout(output_layout),
-            u32::from(apple_geometry),
+            geometry,
             b"",
         )
     } else {
@@ -349,16 +349,16 @@ mod tests {
     #[test]
     fn devices_follow_the_choice_and_report_open_errors() {
         assert_eq!(
-            device_choice(true, "7.1.4", true, b"usb"),
+            device_choice(true, "7.1.4", 3, b"usb"),
             (
                 SYSTEM_SPATIAL,
                 normalize_output_layout("7.1.4"),
-                1,
+                3,
                 &b""[..]
             )
         );
         assert_eq!(
-            device_choice(false, "7.1.4", true, b"usb"),
+            device_choice(false, "7.1.4", 1, b"usb"),
             (HARDWARE, String::new(), 0, &b"usb"[..])
         );
         let table = DeviceIslands::for_test(1, Some(open));

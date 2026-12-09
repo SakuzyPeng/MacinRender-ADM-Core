@@ -1,6 +1,8 @@
 //! Loudspeaker layouts shared by the input importer and the renderers.
 //! Moved verbatim from the C++ `render_layouts` table: every coordinate is the same f32 literal.
+mod windows;
 use std::sync::{Arc, OnceLock};
+pub use windows::WindowsGeometry;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Speaker {
@@ -24,16 +26,48 @@ pub enum Geometry {
     #[default]
     Standard,
     Apple,
+    Windows(WindowsGeometry),
     Custom(Arc<Layout>),
 }
 
 impl Geometry {
-    pub fn name(&self) -> &'static str {
+    // Ordered by the stable adm_speaker_geometry_t values.
+    pub const PRESET_NAMES: &'static [&'static str] = &[
+        "standard",
+        "apple",
+        "windows-spatial-off",
+        "windows-sonic",
+        "dolby-atmos-headphones",
+        "dts-headphone-x",
+    ];
+
+    pub fn from_preset_id(id: u32) -> Option<Self> {
+        Some(match id {
+            0 => Self::Standard,
+            1 => Self::Apple,
+            i => Self::Windows(*WindowsGeometry::ALL.get((i - 2) as usize)?),
+        })
+    }
+
+    pub fn preset_id(&self) -> Option<u32> {
         match self {
-            Self::Standard => "standard",
-            Self::Apple => "apple",
-            Self::Custom(_) => "custom",
+            Self::Standard => Some(0),
+            Self::Apple => Some(1),
+            Self::Windows(w) => Some(2 + *w as u32),
+            Self::Custom(_) => None,
         }
+    }
+
+    pub fn from_preset_name(name: &[u8]) -> Option<Self> {
+        let i = Self::PRESET_NAMES
+            .iter()
+            .position(|p| p.as_bytes() == name)?;
+        Self::from_preset_id(i as u32)
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.preset_id()
+            .map_or("custom", |i| Self::PRESET_NAMES[i as usize])
     }
 }
 
@@ -321,6 +355,7 @@ pub fn layouts(geometry: &Geometry) -> &[Layout] {
     match geometry {
         Geometry::Standard => &tables().standard,
         Geometry::Apple => &tables().apple,
+        Geometry::Windows(p) => p.layouts(),
         Geometry::Custom(layout) => std::slice::from_ref(layout.as_ref()),
     }
 }

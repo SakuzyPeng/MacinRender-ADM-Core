@@ -23,8 +23,20 @@ public enum LogKind
     Error
 }
 
-/// <summary>批渲染扬声器几何下拉项；Label 使用标准专名，中英文界面一致。</summary>
-public sealed record SpeakerGeometryOption(string Label, AdmSpeakerGeometry Geometry, string? FilePath = null);
+/// <summary>内置几何预设或用户导入的坐标文件。</summary>
+public sealed class SpeakerGeometryOption(string name, AdmSpeakerGeometry geometry, string? filePath = null) : ObservableObject
+{
+    public AdmSpeakerGeometry Geometry { get; } = geometry;
+    public string? FilePath { get; } = filePath;
+    public string Label => Geometry == AdmSpeakerGeometry.WindowsSpatialOff ? Localizer.Instance["WindowsSpatialOff"] : name;
+    public string Tooltip => FilePath ?? Label;
+
+    public void RefreshLanguage()
+    {
+        OnPropertyChanged(nameof(Label));
+        OnPropertyChanged(nameof(Tooltip));
+    }
+}
 
 /// <summary>队列中的一个待渲染文件。</summary>
 public partial class RenderFileItem : ObservableObject

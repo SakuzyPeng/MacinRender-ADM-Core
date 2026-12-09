@@ -737,15 +737,12 @@ pub unsafe extern "C" fn adm_render_options_set_speaker_geometry(
     opts: *mut adm_render_options_t,
     geometry: i32,
 ) -> i32 {
-    unsafe {
-        set_enum(opts, geometry, 1, |o, v| {
-            o.speaker_geometry = if v == 1 {
-                Geometry::Apple
-            } else {
-                Geometry::Standard
-            }
-        })
-    }
+    let o = options_or!(opts, guard::OK);
+    let Some(preset) = Geometry::from_preset_id(geometry as u32) else {
+        return guard::INVALID_ARGUMENT;
+    };
+    o.speaker_geometry = preset;
+    guard::OK
 }
 
 /// Parse before replacing the previous setting. The caller may free the source after return.

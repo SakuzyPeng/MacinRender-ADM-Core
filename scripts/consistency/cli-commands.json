@@ -25,6 +25,7 @@
     {"id": "layouts-bad-renderer", "args": ["layouts", "--format", "wav", "--layout", "5.1", "--renderer", "nope"], "class": "parse-error"},
 
     {"id": "speaker-geometry-template-714", "args": ["speaker-geometry-template", "7.1.4"]},
+    {"id": "speaker-geometry-template-sonic", "args": ["speaker-geometry-template", "7.1.4", "--speaker-geometry", "windows-sonic"]},
     {"id": "speaker-geometry-template-unknown", "args": ["speaker-geometry-template", "11.1.8"]},
     {"id": "input-layouts-text", "args": ["input-layouts"]},
     {"id": "input-layouts-json", "args": ["input-layouts", "--format", "json"]},

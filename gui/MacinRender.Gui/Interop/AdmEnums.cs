@@ -44,6 +44,10 @@ public enum AdmSpeakerGeometry
 {
     Standard = 0,
     Apple = 1,
+    WindowsSpatialOff = 2,
+    WindowsSonic = 3,
+    DolbyAtmosHeadphones = 4,
+    DtsHeadphoneX = 5,
 }
 
 public enum AdmTripleBalanceMode

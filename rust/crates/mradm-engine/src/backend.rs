@@ -246,6 +246,27 @@ pub fn prepare(scene: &RenderScene, r: &Request, host: &dyn Host) -> Preparation
         module: r.kind.module(),
         logs: Vec::new(),
     };
+    if let Geometry::Windows(preset) = r.geometry
+        && let Some(layout) = std::str::from_utf8(r.layout_id)
+            .ok()
+            .and_then(|id| layouts::find(id, &r.geometry))
+    {
+        let nominal: Vec<_> = layout
+            .speakers
+            .iter()
+            .filter(|s| !s.is_lfe && preset.direction(layout.id, s.label).is_none())
+            .map(|s| s.label)
+            .collect();
+        if !nominal.is_empty() {
+            lines.push(
+                Level::Info,
+                format!(
+                    "No measured Windows static direction for {}. Using standard coordinates.",
+                    nominal.join(", ")
+                ),
+            );
+        }
+    }
     let mut report = None;
     let result = match r.kind {
         Kind::Vbap => prepare_vbap(scene, r, &mut lines),

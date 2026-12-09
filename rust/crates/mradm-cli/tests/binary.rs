@@ -337,7 +337,10 @@ fn render_options_accept_their_values_and_reject_others() {
     };
     let enumerated: [(&str, &[&str]); 6] = [
         ("--speaker-spread-mode", &["auto", "none", "mdap"]),
-        ("--speaker-geometry", &["standard", "apple"]),
+        (
+            "--speaker-geometry",
+            mradm_scene::layouts::Geometry::PRESET_NAMES,
+        ),
         (
             "--direct-speakers-routing",
             &["auto", "label", "position", "matrix"],
@@ -999,4 +1002,85 @@ fn triple_balance_accepts_apple_and_measured_geometry_on_the_cli() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn windows_direction_presets_export_and_render_without_a_profile_file() {
+    let Some(exe) = exe() else { return };
+    let dir = Dir::new("windows-preset");
+    let input = dir.file("point.wav");
+    let point = objects_block([
+        cartesian(true),
+        cartesian_position([x(-0.9f32), y(0.4f32), z(0.7f32)]),
+    ]);
+    write_input(
+        &input,
+        Type::Objects,
+        BlockKind::Objects,
+        point,
+        "",
+        ("P", "C", "Prog"),
+        3072,
+        0.25,
+    );
+    let out = dir.file("out.wav");
+    for name in [
+        "windows-spatial-off",
+        "windows-sonic",
+        "dolby-atmos-headphones",
+        "dts-headphone-x",
+    ] {
+        let template = success_stdout(
+            &exe,
+            &[
+                "speaker-geometry-template",
+                "7.1.4",
+                "--speaker-geometry",
+                name,
+            ],
+        );
+        assert!(mradm_engine::speaker_geometry::parse(template.as_bytes()).is_ok());
+        let (code, log) = run(
+            &exe,
+            &[
+                "render",
+                "-i",
+                &input,
+                "-o",
+                &out,
+                "--renderer",
+                "triple-balance",
+                "--triple-balance-mode",
+                "d",
+                "--output-layout",
+                "9.1.6",
+                "--speaker-geometry",
+                name,
+                "-v",
+            ],
+        );
+        assert!(
+            code == 0
+                && log.contains(&format!("speaker geometry: {name}"))
+                && log.contains("M+070"),
+            "{log}"
+        );
+    }
+    let (code, log) = run(
+        &exe,
+        &[
+            "render",
+            "-i",
+            &input,
+            "-o",
+            &out,
+            "--renderer",
+            "saf-binaural",
+            "--output-layout",
+            "binaural",
+            "--speaker-geometry",
+            "windows-sonic",
+        ],
+    );
+    assert!(code != 0 && log.contains("loudspeaker output"), "{log}");
 }

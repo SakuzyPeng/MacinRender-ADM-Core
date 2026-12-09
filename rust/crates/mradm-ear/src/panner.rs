@@ -89,6 +89,30 @@ impl Region {
         Some(output)
     }
 }
+// Keep a calibrated face connected to the same neighbours as its nominal
+// facet. Sorting a non-planar real quad in its own plane can cross two edges.
+fn facet_order(ids: &[usize], nominal: &[Vec3], real: &[Vec3]) -> Vec<usize> {
+    let real_order = vertex_order(real);
+    if ids.iter().zip(real).all(|(&id, p)| nominal[id] == *p) {
+        return real_order;
+    }
+    let nominal_order = vertex_order(&ids.iter().map(|&i| nominal[i]).collect::<Vec<_>>());
+    let n = ids.len();
+    let start = nominal_order
+        .iter()
+        .position(|&k| k == real_order[0])
+        .unwrap();
+    if [1, n - 1].iter().any(|step| {
+        real_order
+            .iter()
+            .enumerate()
+            .all(|(i, &k)| k == nominal_order[(start + step * i) % n])
+    }) {
+        real_order
+    } else {
+        nominal_order
+    }
+}
 fn pan(poly: Vec3) -> Option<f64> {
     let (a, b, c) = (poly[0], poly[1], poly[2]);
     let roots = if c.abs() < 1e-10 {
@@ -227,7 +251,9 @@ impl Panner {
                 .enumerate()
                 .filter(|(_, c)| (-10.0..=10.0).contains(&c.nominal[1]))
             {
-                if c.real[0].abs() >= limit - 1e-5 {
+                // Facet indices describe the nominal layout, including these extra
+                // channels. Moving a real speaker must not insert or remove a vertex.
+                if c.nominal[0].abs() >= limit - 1e-5 {
                     let mut extra = c.clone();
                     extra.name = "extra".into();
                     extra.real = [c.real[0], real, 1.0];
@@ -275,7 +301,7 @@ impl Panner {
                 return Err(Error::RenderFailed("Invalid EAR virtual polygon"));
             }
             let points: Vec<_> = ids.iter().map(|i| real[*i]).collect();
-            let order = vertex_order(&points);
+            let order = facet_order(&ids, &nominal, &points);
             let mut children = Vec::new();
             for i in 0..ids.len() {
                 let a = order[i];
@@ -295,7 +321,7 @@ impl Panner {
             match ids.len() {
                 3 => regions.push(Region::triplet(ids, &points)?),
                 4 => {
-                    let order = vertex_order(&points);
+                    let order = facet_order(&ids, &nominal, &points);
                     let p: Vec<_> = order.iter().map(|i| points[*i]).collect();
                     let x = poly_basis(&p);
                     let y = poly_basis(&[p[1], p[2], p[3], p[0]]);

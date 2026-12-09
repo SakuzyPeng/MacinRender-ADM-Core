@@ -242,6 +242,16 @@ internal static class SelfTest
                 Console.Error.WriteLine("[失败] 扬声器几何 GUI 映射与 C ABI v1.31 契约不一致");
                 return 13;
             }
+            foreach (var preset in new[] { AdmSpeakerGeometry.WindowsSpatialOff, AdmSpeakerGeometry.WindowsSonic,
+                         AdmSpeakerGeometry.DolbyAtmosHeadphones, AdmSpeakerGeometry.DtsHeadphoneX })
+            {
+                var directionSettings = new RenderSettings { Renderer = AdmRenderer.Ear, Layout = "7.1.4", SpeakerGeometry = preset };
+                if (AdmRenderService.ApplySettings(geometryOpts, directionSettings) is { } error)
+                {
+                    Console.Error.WriteLine(error.Message);
+                    return 13;
+                }
+            }
             var profile = Path.GetTempFileName();
             try
             {
@@ -277,7 +287,7 @@ internal static class SelfTest
             {
                 File.Delete(profile);
             }
-            Console.WriteLine("扬声器几何 standard / apple / JSON 均已验证");
+            Console.WriteLine("扬声器几何 standard / apple / 四套 Windows 预设 / JSON 均已验证");
         }
         catch (EntryPointNotFoundException ex)
         {

@@ -30,17 +30,13 @@
  * v1.6: adm_output_formats_json.
  * v1.7: adm_render_stage_t + adm_render_stage_from_string.
  * v1.8: adm_preview_session_t + adm_create_preview_session / adm_preview_render_window / adm_destroy_preview_session.
- *
  * v1.9 新增：adm_apac_container_t + adm_render_options_set_apac_container.
  *
  * v1.10 新增（additive，SOVERSION 不变）：
  *   adm_progress_operation_t + adm_progress_event_v2_t + adm_progress_v2_cb,
  *   adm_render_file_ex2, adm_preview_render_window_v2.
- *
  * v1.11 新增：ADM_RENDERER_SAF_BINAURAL。
- *
  * v1.12 新增：adm_render_support_matrix_json.
- *
  * v1.13 新增：adm_export_file.
  *
  * v1.14 新增：adm_render_options_set_iamf_layers.
@@ -175,13 +171,13 @@
  * v1.44：Scene stream 支持 Triple Balance，采样精确更新；既有 enum/POD/函数布局不变。
  * v1.45：新增 Triple Balance 模式 setter；D mode 为 48 kHz / 9.1.6、22.2 离线相干尺寸模式。
  * v1.50 新增：左右独立 HpTF 文件/内存配置与双耳状态；共同 auto_trim、完整快照和单一 revision。
- * v1.54 支持实测扬声器几何，v1.55 扩展至 Triple Balance。配置文件格式见 CLI_USAGE.md。
+ * v1.54 支持实测几何，v1.55 扩展至 Triple Balance，v1.56 增加四套 Windows 几何预设。见 CLI_USAGE.md。
  */
 
 /* ── Version macros ──────────────────────────────────────────────────────── */
 
 #define ADM_API_VERSION_MAJOR 1
-#define ADM_API_VERSION_MINOR 55
+#define ADM_API_VERSION_MINOR 56
 #define ADM_API_VERSION_PATCH 0
 #define ADM_API_VERSION ((ADM_API_VERSION_MAJOR * 10000) + (ADM_API_VERSION_MINOR * 100) + ADM_API_VERSION_PATCH)
 
@@ -292,7 +288,11 @@ typedef enum adm_lfe_routing_mode_t {
 /* Effective output-speaker coordinates for software speaker renderers. v1.31 */
 typedef enum adm_speaker_geometry_t {
     ADM_SPEAKER_GEOMETRY_STANDARD = 0,
-    ADM_SPEAKER_GEOMETRY_APPLE = 1
+    ADM_SPEAKER_GEOMETRY_APPLE = 1,
+    ADM_SPEAKER_GEOMETRY_WINDOWS_SPATIAL_OFF = 2,
+    ADM_SPEAKER_GEOMETRY_WINDOWS_SONIC = 3,
+    ADM_SPEAKER_GEOMETRY_DOLBY_ATMOS_HEADPHONES = 4,
+    ADM_SPEAKER_GEOMETRY_DTS_HEADPHONE_X = 5
 } adm_speaker_geometry_t;
 
 /* DirectSpeakers routing. matrix is available on EAR / SAF / Apple speaker outputs. v1.32/v1.34 */

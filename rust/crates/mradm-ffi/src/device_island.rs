@@ -114,6 +114,9 @@ unsafe extern "C" fn open_device(
             return 1;
         }
         let layout = unsafe { super::bytes(&layout) }.unwrap_or_default();
+        let Some(geometry) = mradm_scene::layouts::Geometry::from_preset_id(geometry) else {
+            return 1;
+        };
         *output =
             crate::windows_spatial::open(String::from_utf8_lossy(layout).into_owned(), geometry);
         0

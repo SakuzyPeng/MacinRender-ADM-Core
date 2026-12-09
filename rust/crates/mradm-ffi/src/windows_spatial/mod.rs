@@ -239,14 +239,10 @@ unsafe extern "C" fn destroy(ctx: *mut c_void) {
     device.stop();
 }
 
-pub(crate) fn open(layout: String, geometry: u32) -> DeviceTable {
+pub(crate) fn open(layout: String, geometry: Geometry) -> DeviceTable {
     let device = Device {
         layout,
-        geometry: if geometry == 1 {
-            Geometry::Apple
-        } else {
-            Geometry::Standard
-        },
+        geometry,
         recovering: Arc::new(AtomicBool::new(false)),
         running: Mutex::new(None),
     };

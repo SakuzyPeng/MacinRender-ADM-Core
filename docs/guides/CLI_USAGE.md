@@ -11,7 +11,7 @@
 | `inspect` | 打印 ADM 或自动识别的声道床场景元数据；可写出语义策略模板 |
 | `backends` | 列出可用渲染后端、能力与支持布局 |
 | `layouts` | 查询某输出格式（可按后端过滤）的最终声道顺序 |
-| `speaker-geometry-template <layout>` | 导出已有多声道布局的扬声器坐标 JSON，可编辑后用于渲染 |
+| `speaker-geometry-template <layout> [--speaker-geometry <preset>]` | 导出预设的完整扬声器坐标 JSON，默认使用标准坐标 |
 | `input-layouts` | 列出普通多声道输入预设与标签几何 |
 | `formats` | 列出输出容器格式、可用性与约束（声道数、采样率、位深、码率） |
 | `export` | 把应用语义策略后的场景写回新的 ADM BWF（复用源 PCM，不重渲染） |
@@ -163,7 +163,9 @@ EAR / SAF 的输出扬声器几何可用 `--speaker-geometry standard|apple` 切
 保持既有项目 / ADM 标称坐标；`apple` 使用 CoreAudio 固定坐标，覆盖 `5.1`、`7.1`、
 `5.1.2`、`5.1.4`、`7.1.4`、`9.1.6` 与 `22.2`（其中 `5.1` 坐标相同）。CoreAudio
 没有本项目 `9.1.4` 和内部 speaker-stereo 的对应固定布局，因此这两种组合会明确报 unsupported。
-Apple 后端始终使用 CoreAudio 几何，不受该选项影响；LFE 不参与几何切换。
+Apple 后端始终使用 CoreAudio 几何。选择 standard 或 apple 不影响该后端，LFE 不参与几何切换。
+
+EAR、SAF VBAP 和 Triple Balance 还内置了 `windows-spatial-off`、`windows-sonic`、`dolby-atmos-headphones`、`dts-headphone-x` 四套 Windows 实测方向，在 macOS 和 Windows 上均可选择。以 `--speaker-geometry windows-sonic` 使用，或用 `mradm speaker-geometry-template 7.1.4 --speaker-geometry windows-sonic` 导出可编辑的完整坐标。9.x 和 22.2 中没有静态对象对应的声道保留标准位置，具体标签见 [Windows 扬声器几何](../architecture/WINDOWS_SPEAKER_GEOMETRY.md)。这些预设不含耳机虚拟化处理，也不会改变系统音效。在 Apple、双耳或 HOA 渲染器上显式指定 Windows 预设会报错。
 
 **按实际摆位渲染。** 对于已有的多声道扬声器布局，可以导出标准坐标模板，按听音位实测方向修改，再交给 EAR、SAF VBAP 或 Triple Balance。方位角以正前方为 0°，向左为正，范围为 [−180°, 180°]。仰角向上为正，范围为 [−90°, 90°]。
 
@@ -235,7 +237,7 @@ Apple binaural 的 `auto` 仍为 `position`，显式 `label` 返回 unsupported�
 | `--input-channels <csv>` | 自定义普通输入标签，严格按文件声道顺序；与显式 `--input-layout` 二选一 | 关闭 |
 | `--output-layout <layout>` | 输出语义或布局：`binaural`、多声道布局或 `hoa3` | `binaural` |
 | `--speaker-geometry-file <json>` | 使用所选扬声器布局的实测方向（EAR / SAF / Triple Balance） | 无 |
-| `--speaker-geometry standard\|apple` | EAR / SAF / Triple Balance 输出扬声器坐标。Apple 后端固定使用 CoreAudio 几何 | `standard` |
+| `--speaker-geometry <preset>` | Standard、Apple 或四套 Windows 方向预设。Apple 后端固定使用 CoreAudio 几何 | `standard` |
 | `--direct-speakers-routing auto\|label\|position\|matrix` | DirectSpeakers 原生、标签、位置或自定义标签矩阵路由 | `auto` |
 | `--direct-speakers-matrix <path>` | `matrix` 模式所需的严格 v1 稀疏矩阵 JSON | 关闭 |
 | `--output-bit-depth f32\|i24\|i16` | WAV 输出位深（CAF 固定 float32，指定 `i24` / `i16` 时报错；FLAC 固定 24-bit / 最多 8 声道） | `f32` |

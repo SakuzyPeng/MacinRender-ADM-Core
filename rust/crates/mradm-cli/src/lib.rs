@@ -199,8 +199,9 @@ pub fn run(service: &impl Service, args: Vec<OsString>) -> i32 {
             &text("--write-semantic-policy-template"),
             &log,
         ),
-        "speaker-geometry-template" => match mradm_engine::speaker_geometry::template(
+        "speaker-geometry-template" => match mradm_engine::speaker_geometry::template_for(
             &String::from_utf8_lossy(&text("layout")),
+            &geometry_preset(&values),
         ) {
             Ok(json) => {
                 stdout(format!("{json}\n").as_bytes());
@@ -422,6 +423,11 @@ fn watch_interrupt<T>(
     })
 }
 
+fn geometry_preset(v: &args::Values<'_>) -> Geometry {
+    Geometry::from_preset_name(&v.text_or("--speaker-geometry", "standard"))
+        .expect("validated speaker geometry")
+}
+
 fn render(service: &impl Service, v: &args::Values<'_>, log: &Logger) -> i32 {
     let text = |name: &str| v.text(name).filter(|t| !t.is_empty());
     let input = v.text("--input").unwrap_or_default();
@@ -467,10 +473,8 @@ fn render(service: &impl Service, v: &args::Values<'_>, log: &Logger) -> i32 {
                     return 1;
                 }
             }
-        } else if v.text_or("--speaker-geometry", "standard") == b"apple" {
-            Geometry::Apple
         } else {
-            Geometry::Standard
+            geometry_preset(v)
         },
         routing: index_of(
             &v.text_or("--direct-speakers-routing", "auto"),
