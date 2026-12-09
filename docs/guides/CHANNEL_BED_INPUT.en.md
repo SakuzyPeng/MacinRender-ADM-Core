@@ -35,6 +35,7 @@ by name.
 | `7.1.4` | 12 | `0x2D63F` | `M+030 M-030 M+000 LFE1 M+135 M-135 M+090 M-090 U+045 U-045 U+135 U-135` |
 | `9.1.4` | 14 | — | `M+030 M-030 M+000 LFE1 M+110 M-110 M+150 M-150 M+070 M-070 U+070 U-070 U+150 U-150` |
 | `9.1.6` | 16 | — | `M+030 M-030 M+000 LFE1 M+110 M-110 M+150 M-150 M+070 M-070 U+070 U-070 U+110 U-110 U+150 U-150` |
+| `8.1.4.4` | 17 | — | `M+030 M-030 M+000 LFE1 M+090 M-090 M+135 M-135 U+045 U-045 U+135 U-135 B+045 B-045 B+135 B-135 M+180` |
 | `22.2` | 24 | — | `M+060 M-060 M+000 LFE1 M+135 M-135 M+030 M-030 M+180 LFE2 M+090 M-090 U+045 U-045 U+000 T+000 U+135 U-135 U+090 U-090 U+180 B+000 B+045 B-045` |
 
 Every mask-bearing explicit preset and automatic mapping follows ascending WAVEFORMATEXTENSIBLE mask-bit order.
@@ -170,7 +171,7 @@ WAV output does not rely on a text comment to declare its layout:
 
 - `5.1`, `5.1.2`, `7.1`, `5.1.4`, and `7.1.4` carry a WAVEFORMATEXTENSIBLE channel mask and samples are written in
   mask-bit order. A renderer-native order is converted exactly once at the final file boundary.
-- `9.1.4`, `9.1.6`, and `22.2` carry ADM DirectSpeakers AXML/CHNA with per-channel labels and geometry. They do not
+- `9.1.4`, `9.1.6`, `8.1.4.4` and `22.2` carry ADM DirectSpeakers AXML/CHNA with per-channel labels and geometry. They do not
   claim a WAVE mask that cannot express their exact positions.
 - `binaural` carries ADM Binaural `leftEar` / `rightEar` AXML/CHNA and no loudspeaker mask. `hoa3` carries ADM HOA
   ACN/SN3D AXML/CHNA and retains the `ambi` chunk.

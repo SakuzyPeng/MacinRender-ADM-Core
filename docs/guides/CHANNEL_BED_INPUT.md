@@ -34,6 +34,7 @@ WAVE、RF64 和 BW64 文件。支持 PCM 16/24/32-bit 与 IEEE float32，声道�
 | `7.1.4` | 12 | `0x2D63F` | `M+030 M-030 M+000 LFE1 M+135 M-135 M+090 M-090 U+045 U-045 U+135 U-135` |
 | `9.1.4` | 14 | — | `M+030 M-030 M+000 LFE1 M+110 M-110 M+150 M-150 M+070 M-070 U+070 U-070 U+150 U-150` |
 | `9.1.6` | 16 | — | `M+030 M-030 M+000 LFE1 M+110 M-110 M+150 M-150 M+070 M-070 U+070 U-070 U+110 U-110 U+150 U-150` |
+| `8.1.4.4` | 17 | — | `M+030 M-030 M+000 LFE1 M+090 M-090 M+135 M-135 U+045 U-045 U+135 U-135 B+045 B-045 B+135 B-135 M+180` |
 | `22.2` | 24 | — | `M+060 M-060 M+000 LFE1 M+135 M-135 M+030 M-030 M+180 LFE2 M+090 M-090 U+045 U-045 U+000 T+000 U+135 U-135 U+090 U-090 U+180 B+000 B+045 B-045` |
 
 所有带 mask 的显式预设和自动映射都严格遵守 WAVEFORMATEXTENSIBLE 的升序 mask 位序。
@@ -164,7 +165,7 @@ WAV 输出不会只靠文字注释声明布局：
 - `5.1`、`5.1.2`、`7.1`、`5.1.4`、`7.1.4` 写
   WAVEFORMATEXTENSIBLE channel mask；样本按 mask 位序写出。渲染器内部采用不同顺序时，
   只在最终文件边界重排一次。
-- `9.1.4`、`9.1.6`、`22.2` 写 ADM DirectSpeakers AXML/CHNA，逐声道记录标签与几何；
+- `9.1.4`、`9.1.6`、`8.1.4.4`、`22.2` 写 ADM DirectSpeakers AXML/CHNA，逐声道记录标签与几何；
   这些布局不会伪造一个无法精确表达它们的 WAVE mask。
 - `binaural` 写 ADM Binaural `leftEar` / `rightEar` AXML/CHNA，不写扬声器 mask；
   `hoa3` 写 ADM HOA ACN/SN3D AXML/CHNA，并保留 `ambi` chunk。

@@ -15,6 +15,7 @@ fn public_layouts_match_the_object_routing_plans() {
         ("0+5+0", "5.1", 6, 0),
         ("9.1.6", "9.1.6", 16, 4),
         ("9+10+3", "22.2", 24, 11),
+        ("8.1.4.4", "8.1.4.4", 17, 0),
     ];
     assert_eq!(capabilities.len(), expected.len());
     for (cap, (id, name, channels, dynamic)) in capabilities.iter().zip(expected) {

@@ -33,3 +33,7 @@ Windows 系统空间音频监听检查端点的原生静态掩码，然后请求
 - PCM WAV 写 BW64，浮点 WAV 写 RF64。两者均用 ADM DirectSpeakers AXML 和 CHNA 描述顺序。普通 17 声道 WAVE 缺少 ADM 和可用掩码时，可用 `--input-layout 8.1.4.4` 按上表解释。
 - 浮点 PCM CAF 使用 `UseChannelDescriptions` 写出 17 个声道描述。两个底后声道使用球坐标。有些工具只显示通道数，CoreAudio 的 `kAudioFilePropertyChannelLayout` 可读取完整描述。
 - 48 kHz Opus/MKA 使用离散声道映射与 `OUTPUT_LAYOUT=8.1.4.4` 标签，播放端需要理解该顺序。FLAC、APAC 和 IAMF 未提供此布局的交付映射。
+
+## 验证
+
+`mradm-engine` 的 `static_bed` 测试覆盖 17 个声道槽位、底后对象、文件流式渲染和三层尺寸增益。CLI 的 `static_bed_8144_writes_seventeen_identifiable_wave_and_caf_channels` 用不同的声道信号验证 WAV／CAF，并重新导入生成的 ADM WAV 核对绑定。Windows 的 `public_layouts_match_the_object_routing_plans` 检查掩码以及每个槽位的对象位。需要检查实际端点时，`default_endpoint_submits_all_layouts_without_rust_allocations` 使用静音数据运行，默认不加入自动测试。

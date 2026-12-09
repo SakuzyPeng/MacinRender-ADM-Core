@@ -76,7 +76,7 @@ Current entry points are the CLI, the C++ API, and the C ABI.
 |---|---|---|---|
 | EAR (compatibility name `libear`) | `--renderer auto` / `ear` | Objects / DirectSpeakers / HOA | Multichannel loudspeakers |
 | SAF VBAP | `--renderer saf` | Objects / DirectSpeakers | Multichannel loudspeakers |
-| Triple Balance | `--renderer triple-balance` | Cartesian Objects / standard 7.1.2 bed | 7.1.4 / 9.1.6 / 22.2, offline and realtime monitoring |
+| Triple Balance | `--renderer triple-balance` | Cartesian Objects / standard 7.1.2 bed | 7.1.4 / 9.1.6 / 8.1.4.4 / 22.2, offline and realtime monitoring |
 | HOA encoder | `--renderer hoa` | Objects / DirectSpeakers | HOA3 16ch (ACN/SN3D) |
 | SAF HRTF binaural | `--renderer saf-binaural` | Objects / DirectSpeakers | 2ch binaural |
 | Apple AUSpatialMixer | `--renderer apple` | Objects / DirectSpeakers | 2ch binaural / multichannel loudspeakers (macOS) |
@@ -216,7 +216,7 @@ Common differences:
 |---|---|---|---|
 | WAV / FLAC | `7.1` | WAVE_7_1 / `wav71` | L R C LFE Rls Rrs Ls Rs |
 | WAV | `7.1.4` | WAVEFORMATEXTENSIBLE `0x2D63F` | L R C LFE Rls Rrs Ls Rs U+045 U-045 U+135 U-135 |
-| WAV | `9.1.4` / `9.1.6` / `22.2` | ADM DirectSpeakers AXML/CHNA | Exact ADM order reported by `mradm layouts --format wav` |
+| WAV | `9.1.4` / `9.1.6` / `8.1.4.4` / `22.2` | ADM DirectSpeakers AXML/CHNA | Exact ADM order reported by `mradm layouts --format wav` |
 | WAV | `binaural` | ADM Binaural `leftEar/rightEar` AXML/CHNA | leftEar rightEar |
 | APAC / M4A | `7.1` | CoreAudio `AudioUnit_7_1` | L R C LFE Ls Rs Rls Rrs |
 | APAC / CAF | `9.1.6` | CoreAudio `Atmos_9_1_6` | L R C LFE Ls Rs Rls Rrs Lw Rw Vhl Vhr Ltm Rtm Ltr Rtr |
