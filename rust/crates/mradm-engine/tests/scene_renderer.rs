@@ -130,8 +130,7 @@ fn speaker_renderer_rejections_carry_no_context() {
     assert_eq!(context, "");
 
     // Triple Balance: speaker_spread none / automatic are accepted, MDAP and a SOFA path are not.
-    let fixed =
-        "Live Triple Balance requires fixed room geometry, no MDAP/SOFA and 48 kHz for 22.2";
+    let fixed = "Live Triple Balance requires no MDAP/SOFA and 48 kHz for 22.2";
     let mut tb = config(Selection::TripleBalance, b"4+7+0");
     for spread in [SpeakerSpread::Automatic, SpeakerSpread::None] {
         tb.speaker_spread = spread;
@@ -147,7 +146,7 @@ fn speaker_renderer_rejections_carry_no_context() {
     assert_eq!(rejected(&tb), (2, fixed.into(), String::new()));
     tb.sofa = None;
     tb.geometry = mradm_scene::layouts::Geometry::Apple;
-    assert_eq!(rejected(&tb), (2, fixed.into(), String::new()));
+    created(&tb);
     let (code, message, _) = rejected(&config(Selection::TripleBalance, b"0+5+0"));
     assert_eq!(
         (code, message.as_str()),

@@ -255,6 +255,16 @@ internal static class SelfTest
                     Console.Error.WriteLine(failure.Message);
                     return 13;
                 }
+                var triple = geometrySettings with { Renderer = AdmRenderer.TripleBalance, Layout = "7.1.4" };
+                File.WriteAllText(profile, """
+                    {"schema":"mradm.speaker-geometry.v1","output_layout":"7.1.4",
+                     "speakers":[{"label":"M+090","azimuth":110,"elevation":0}]}
+                    """);
+                if (AdmRenderService.ApplySettings(geometryOpts, triple) is { } tripleFailure)
+                {
+                    Console.Error.WriteLine(tripleFailure.Message);
+                    return 13;
+                }
                 File.WriteAllText(profile, "{}");
                 if (AdmRenderService.ApplySettings(geometryOpts, geometrySettings) is not
                     { Code: AdmErrorCode.InvalidArgument, Message.Length: > 0 })

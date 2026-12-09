@@ -135,6 +135,20 @@
                                             </DataTemplate>
                                         </ComboBox.ItemTemplate>
                                     </ComboBox>
+                                    <StackPanel Spacing="5"
+                                                IsVisible="{Binding TripleBalanceModeApplicable}">
+                                        <TextBlock Classes="muted" Text="{DynamicResource TripleBalanceMode}"/>
+                                        <ComboBox HorizontalAlignment="Stretch"
+                                                  ItemsSource="{Binding TripleBalanceModes}"
+                                                  SelectedItem="{Binding SelectedTripleBalanceMode}"
+                                                  ToolTip.Tip="{Binding SelectedTripleBalanceMode.Detail}">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate x:DataType="m:TripleBalanceModeDef">
+                                                    <TextBlock Text="{Binding Name}"/>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                    </StackPanel>
                                 </StackPanel>
                                 <!-- 半列:非双耳显示「布局」;SAF 双耳时布局固定(Binaural),改让 SOFA 选择瓜分此半列
                                      (借鉴码率瓜分编码器半列的做法)。 -->
@@ -194,20 +208,6 @@
                                             <Path Classes="icon" Data="{StaticResource IconAdd}"/>
                                         </ctrl:SquircleButton>
                                     </Grid>
-                                </StackPanel>
-                                <StackPanel Grid.Column="2" Width="200" Spacing="5"
-                                            IsVisible="{Binding TripleBalanceModeApplicable}">
-                                    <TextBlock Classes="muted" Text="{DynamicResource TripleBalanceMode}"/>
-                                    <ComboBox HorizontalAlignment="Stretch"
-                                              ItemsSource="{Binding TripleBalanceModes}"
-                                              SelectedItem="{Binding SelectedTripleBalanceMode}"
-                                              ToolTip.Tip="{Binding SelectedTripleBalanceMode.Detail}">
-                                        <ComboBox.ItemTemplate>
-                                            <DataTemplate x:DataType="m:TripleBalanceModeDef">
-                                                <TextBlock Text="{Binding Name}"/>
-                                            </DataTemplate>
-                                        </ComboBox.ItemTemplate>
-                                    </ComboBox>
                                 </StackPanel>
                             </Grid>
 

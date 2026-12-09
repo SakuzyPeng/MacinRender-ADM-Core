@@ -82,7 +82,7 @@ public partial class MainWindowViewModel : ObservableObject
     // Auto 的扬声器输出解析为 EAR；CoreAudio 后端固定 Apple 几何，双耳 / HOA 无扬声器几何。
     public bool SpeakerGeometryApplicable =>
         SelectedLayout is { Channels: > 2 } and not { Id: "hoa3" } &&
-        SelectedBackend.Renderer is AdmRenderer.Automatic or AdmRenderer.Ear or AdmRenderer.Saf;
+        SelectedBackend.Renderer is AdmRenderer.Automatic or AdmRenderer.Ear or AdmRenderer.Saf or AdmRenderer.TripleBalance;
 
     public void SelectSpeakerGeometryFile(string path)
     {

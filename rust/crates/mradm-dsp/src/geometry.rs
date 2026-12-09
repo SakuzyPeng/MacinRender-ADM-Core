@@ -237,6 +237,14 @@ pub fn triplets(vertices: &[Vec3], omit_large: bool) -> Result<Vec<Triplet>> {
     Ok(result)
 }
 
+/// Unsigned area in steradians of a spherical triangle on unit directions.
+pub fn solid_angle(a: Vec3, b: Vec3, c: Vec3) -> f64 {
+    2. * libm::atan2(
+        dot(a, cross(b, c)).abs(),
+        1. + dot(a, b) + dot(b, c) + dot(c, a),
+    )
+}
+
 /// Spherical Voronoi cells are dual to hull triangles. Triangulate each ordered
 /// dual polygon around its measurement direction, using spherical excess.
 /// `atan2` comes from the pure-Rust `libm` port (OM spreader, ADR 0017).
@@ -271,11 +279,7 @@ pub fn voronoi_weights(vertices: &[Vec3]) -> Result<Vec<f32>> {
             for k in 0..cell.len() {
                 let a = cell[k];
                 let b = cell[(k + 1) % cell.len()];
-                area += 2.0
-                    * libm::atan2(
-                        dot(center, cross(a, b)).abs(),
-                        1.0 + dot(center, a) + dot(a, b) + dot(b, center),
-                    );
+                area += solid_angle(center, a, b);
             }
         }
         weights.push(area as f32);

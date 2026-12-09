@@ -1093,7 +1093,7 @@ bool verify_scene_output(bool system_spatial, bool triple_balance) {
     config.rendering.struct_size = sizeof(config.rendering);
     config.rendering.renderer = triple_balance ? ADM_RENDERER_TRIPLE_BALANCE : ADM_RENDERER_SAF;
     config.rendering.output_layout = "4+7+0";
-    config.rendering.speaker_geometry = triple_balance ? ADM_SPEAKER_GEOMETRY_STANDARD : ADM_SPEAKER_GEOMETRY_APPLE;
+    config.rendering.speaker_geometry = ADM_SPEAKER_GEOMETRY_APPLE;
     config.input_sample_rate = 48000;
     config.output_sample_rate = 48000;
     config.startup_watermark_frames = 1;

@@ -357,14 +357,14 @@ fn render() -> Sub {
         opt(
             "--speaker-geometry",
             Member(&["standard", "apple"]),
-            "Output speaker coordinates for EAR/SAF: standard (existing project/ADM geometry) or \
+            "Output speaker coordinates for EAR/SAF/Triple Balance: standard (existing project/ADM geometry) or \
              apple (CoreAudio fixed geometry); Apple renderer always uses apple",
         )
         .excludes("--speaker-geometry-file"),
         opt(
             "--speaker-geometry-file",
             Text,
-            "Custom EAR/SAF output speaker directions (JSON from speaker-geometry-template)",
+            "Custom EAR/SAF/Triple Balance output speaker directions (JSON from speaker-geometry-template)",
         )
         .excludes("--speaker-geometry"),
         opt(

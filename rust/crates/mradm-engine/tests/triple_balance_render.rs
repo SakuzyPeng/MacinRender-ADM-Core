@@ -258,3 +258,123 @@ fn d_mode_rejects_other_layouts_and_rates() {
     };
     assert!(!d_mode("9.1.6", other, |_| {}).0.ok());
 }
+
+#[test]
+fn speaker_geometry_places_points_and_sized_objects_at_the_measured_side_speaker() {
+    use mradm_engine::{
+        speaker_geometry,
+        stream::{Monitor, open_monitor},
+    };
+    use mradm_scene::layouts::Geometry;
+    use mradm_testkit::adm::{
+        cartesian, cartesian_position, depth, height, objects_block, width, x, y, z,
+    };
+
+    const FRAMES: usize = 6144;
+    let dir = scratch("triple-geometry");
+    let fixture = |depth_y: f32, size| {
+        single_input(
+            &dir,
+            Single::objects(vec![objects_block([
+                cartesian(true),
+                cartesian_position([x(-1f32), y(depth_y), z(0f32)]),
+                width(size),
+                height(size),
+                depth(size),
+            ])]),
+            48000,
+            FRAMES,
+        )
+    };
+    for (id, label, az, side) in [
+        ("7.1.4", "M+090", 110, 4),
+        ("9.1.6", "M+110", 130, 4),
+        ("22.2", "M+090", 110, 10),
+    ] {
+        // In Nine, 130° bisects physical 110°..150°, whose room anchors are 90° and 135°.
+        let source_y = if id == "9.1.6" {
+            -0.41421357
+        } else {
+            -0.36397022
+        };
+        let profile = speaker_geometry::parse(format!(r#"{{"schema":"mradm.speaker-geometry.v1","output_layout":"{id}","speakers":[{{"label":"{label}","azimuth":{az},"elevation":0}}]}}"#).as_bytes()).unwrap();
+        for mode in 0..=u32::from(id != "7.1.4") {
+            for size in [0f32, 0.25] {
+                let reference = fixture(0., size);
+                let measured = fixture(source_y, size);
+                let mut r = request(
+                    &reference,
+                    &dir.file("out.wav"),
+                    Selection::TripleBalance,
+                    id,
+                );
+                r.triple_balance_mode = mode;
+                r.peak_limit = false;
+                let target = render(r.clone()).1.samples;
+                r.input = text(&measured);
+                let standard = render(r.clone()).1.samples;
+                r.geometry =
+                    speaker_geometry::parse(speaker_geometry::template(id).unwrap().as_bytes())
+                        .unwrap();
+                assert!(
+                    standard == render(r.clone()).1.samples,
+                    "nominal template differs: {id}/{mode}/{size}"
+                );
+                r.geometry = profile.clone();
+                r.capture_semantic_report = true;
+                let (run, custom) = render(r.clone());
+                assert!(
+                    run.outcome
+                        .semantic_report
+                        .unwrap()
+                        .contains("reference_room_target_xyz")
+                );
+                let max_diff = |a: &[f32], b: &[f32]| {
+                    a.iter()
+                        .zip(b)
+                        .map(|(x, y)| (x - y).abs())
+                        .fold(0f32, f32::max)
+                };
+                assert!(
+                    max_diff(&custom.samples, &standard) > 0.001,
+                    "geometry has no effect: {id}/{mode}/{size}"
+                );
+                assert!(
+                    max_diff(&custom.samples, &target) < 0.0001,
+                    "missed calibrated anchor: {id}/{mode}/{size}"
+                );
+                if mode == 0 && size == 0. {
+                    let scene = mradm_scene::import(
+                        measured.to_str().unwrap().as_bytes(),
+                        Default::default(),
+                    )
+                    .unwrap();
+                    let Monitor::Stream { mut body, .. } =
+                        open_monitor(&r, false, Some(&scene), false, &common::backend::TestHost)
+                            .result
+                            .unwrap()
+                    else {
+                        panic!()
+                    };
+                    let mut buf = vec![0.; 2048 * custom.channels];
+                    assert_eq!(body.process(&mut buf, 2048).unwrap(), 2048);
+                    let last = &buf[buf.len() - custom.channels..];
+                    assert!(
+                        last[side] > 0.1
+                            && last
+                                .iter()
+                                .enumerate()
+                                .all(|(i, x)| i == side || x.abs() < 1e-4),
+                        "{id}: {last:?}"
+                    );
+                }
+                if id == "7.1.4" {
+                    // CoreAudio places side-left at 110° as well.
+                    r.geometry = Geometry::Apple;
+                    let apple = render(r).1;
+                    assert!(max_diff(&apple.samples, &target) < 0.0001);
+                }
+            }
+        }
+    }
+}

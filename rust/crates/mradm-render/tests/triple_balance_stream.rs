@@ -56,7 +56,7 @@ fn prepare(scene: &RenderScene, spread: Spread) -> Prepared {
         mode: Mode::Standard,
         spread,
         split_power: false,
-        standard_geometry: true,
+        geometry: Default::default(),
         smoothing_frames: 0,
         routing: Routing::Automatic,
         has_matrix: false,

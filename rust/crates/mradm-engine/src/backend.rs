@@ -424,7 +424,7 @@ fn prepare_triple_balance(
         },
         spread,
         split_power: r.split_power,
-        standard_geometry: r.geometry == Geometry::Standard,
+        geometry: r.geometry.clone(),
         smoothing_frames: r.smoothing_frames,
         routing: match r.routing {
             Routing::Automatic => triple_balance::Routing::Automatic,

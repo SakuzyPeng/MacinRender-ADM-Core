@@ -1902,10 +1902,9 @@ fn triple_balance_scene_streams_render_size_ramps() {
             assert!(stream.drain(channels, (2038u64 * 44100).div_ceil(48000)).1);
         }
     }
-    for kind in 0..4 {
+    for kind in 1..4 {
         let mut c = triple_config(c"7.1.4");
         match kind {
-            0 => c.rendering.speaker_geometry = 1,
             1 => c.rendering.speaker_spread_mode = 2,
             2 => c.rendering.sofa_path = c"unused.sofa".as_ptr(),
             _ => {
@@ -2121,4 +2120,65 @@ fn custom_speaker_geometry_survives_creation_and_failed_switch() {
     );
     assert_eq!(switch(c"5.1", geometry.as_ptr(), &mut err), OK);
     assert_eq!(first[6 * 768..], capture(3)[6 * 768..]);
+}
+
+#[test]
+fn triple_balance_scene_switches_between_preset_and_custom_directions() {
+    let context = Context::new();
+    let config = triple_config(c"7.1.4");
+    let mut out = ptr::null_mut();
+    let json = c"{\"schema\":\"mradm.speaker-geometry.v1\",\"output_layout\":\"7.1.4\",\"speakers\":[{\"label\":\"M+090\",\"azimuth\":110,\"elevation\":0}]}";
+    assert_eq!(
+        unsafe {
+            adm_create_scene_stream_with_speaker_geometry(
+                context.0,
+                &config,
+                json.as_ptr(),
+                &mut out,
+            )
+        },
+        OK
+    );
+    let stream = Stream(out);
+    let capture = |epoch| {
+        assert_eq!(stream.begin(epoch, 0), OK);
+        stream.configure_object(epoch, 1, 0.);
+        let mut frame = Frame::object(epoch, 1, 0, vec![0.25; 2048]);
+        frame.state().position_x = -1.;
+        frame.state().position_y = -0.36397022;
+        stream.accept(frame.get());
+        stream.end(epoch, 2048);
+        stream.drain(12, 2048).0
+    };
+    let custom = capture(1);
+    let last = |samples: &[f32], slot| samples[samples.len() - 12 + slot];
+    assert!(last(&custom, 4) > 0.2 && last(&custom, 6).abs() < 1e-4);
+    let mut apple = config.rendering;
+    apple.speaker_geometry = 1;
+    assert_eq!(
+        unsafe { adm_scene_stream_switch_backend(stream.0, &apple) },
+        OK
+    );
+    assert_eq!(last(&capture(2), 4), last(&custom, 4));
+    assert_eq!(
+        unsafe { adm_scene_stream_switch_backend(stream.0, &config.rendering) },
+        OK
+    );
+    let invalid=c"{\"schema\":\"mradm.speaker-geometry.v1\",\"output_layout\":\"7.1.4\",\"speakers\":[{\"label\":\"M+090\",\"azimuth\":-100,\"elevation\":0}]}";
+    let mut error = ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            adm_scene_stream_switch_backend_with_speaker_geometry(
+                stream.0,
+                &config.rendering,
+                invalid.as_ptr(),
+                &mut error,
+            )
+        },
+        INVALID_ARGUMENT
+    );
+    assert!(unsafe { text(error) }.unwrap().contains("sector"));
+    unsafe { adm_free_string(error) };
+    let standard = capture(3);
+    assert!(last(&standard, 4) > 0.05 && last(&standard, 6) > 0.05);
 }

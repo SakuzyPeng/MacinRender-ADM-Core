@@ -178,7 +178,7 @@ pub fn create(config: &Config, host: &dyn Host) -> Result<Created, Error> {
         Selection::TripleBalance => Renderer::TripleBalance(Box::new(
             live_triple_balance::Renderer::new(&live_triple_balance::Config {
                 layout_id: config.layout_id,
-                standard_geometry: config.geometry == Geometry::Standard,
+                geometry: config.geometry.clone(),
                 spread: match config.speaker_spread {
                     SpeakerSpread::None => live_triple_balance::Spread::None,
                     SpeakerSpread::Mdap => live_triple_balance::Spread::Mdap,

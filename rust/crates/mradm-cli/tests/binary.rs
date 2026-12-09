@@ -931,3 +931,72 @@ fn custom_speaker_geometry_template_file_and_errors() {
         "{text}"
     );
 }
+
+#[test]
+fn triple_balance_accepts_apple_and_measured_geometry_on_the_cli() {
+    let Some(exe) = exe() else { return };
+    let dir = Dir::new("triple-balance-geometry");
+    let input = dir.file("point.wav");
+    let point = objects_block([
+        cartesian(true),
+        cartesian_position([x(-1f32), y(-0.36397022f32), z(0f32)]),
+    ]);
+    write_input(
+        &input,
+        Type::Objects,
+        BlockKind::Objects,
+        point,
+        "",
+        ("Point", "Content", "Programme"),
+        4096,
+        0.25,
+    );
+    let output = dir.file("out.wav");
+    let json = dir.file("measured.json");
+    std::fs::write(
+        &json,
+        include_bytes!("../../../../examples/speaker-geometry-7.1.4.json"),
+    )
+    .unwrap();
+    let args = [
+        "render",
+        "-i",
+        &input,
+        "-o",
+        &output,
+        "--renderer",
+        "triple-balance",
+        "-v",
+    ];
+    for (layout, mode, option, value, profile) in [
+        (
+            "7.1.4",
+            "standard",
+            "--speaker-geometry-file",
+            json.as_str(),
+            "custom",
+        ),
+        ("7.1.4", "standard", "--speaker-geometry", "apple", "apple"),
+        ("9.1.6", "d", "--speaker-geometry", "apple", "apple"),
+    ] {
+        let (code, text) = run(
+            &exe,
+            &[
+                args.as_slice(),
+                &[
+                    "--output-layout",
+                    layout,
+                    "--triple-balance-mode",
+                    mode,
+                    option,
+                    value,
+                ],
+            ]
+            .concat(),
+        );
+        assert!(
+            code == 0 && text.contains(&format!("speaker geometry: {profile}")),
+            "{text}"
+        );
+    }
+}

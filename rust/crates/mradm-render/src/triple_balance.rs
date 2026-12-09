@@ -4,6 +4,7 @@
 //! and the numeric plan (bed routes, point and size tracks, D mode). Moved from the C++
 //! `triple_balance_renderer`, `semantics` and `bed` with the same check order, messages and
 //! report; the room numerics stay in `mradm_dsp::triple_balance`.
+pub(crate) mod geometry;
 use crate::offline::{TbPlan, dsp_code};
 use crate::routing::{self, Error, Level};
 use crate::scene::{Log, in_effect, span};
@@ -49,7 +50,7 @@ pub struct Request<'a> {
     pub mode: Mode,
     pub spread: Spread,
     pub split_power: bool,
-    pub standard_geometry: bool,
+    pub geometry: layouts::Geometry,
     pub smoothing_frames: u32,
     pub routing: Routing,
     pub has_matrix: bool,
@@ -467,6 +468,34 @@ impl<'a> Semantics<'a> {
                 );
             }
         }
+        if !matches!(r.geometry, layouts::Geometry::Standard) {
+            set("speaker_geometry", r.geometry.name().into());
+            set(
+                "geometry_mapping",
+                "installed speaker directions to reference room before smoothing".into(),
+            );
+            if let Some(spec) = std::str::from_utf8(r.layout_id)
+                .ok()
+                .and_then(|id| layouts::find(id, &r.geometry))
+            {
+                set(
+                    "speaker_directions",
+                    Value::Array(
+                        spec.speakers
+                            .iter()
+                            .filter(|s| !s.is_lfe)
+                            .map(|s| {
+                                obj([
+                                    ("label", s.label.into()),
+                                    ("azimuth", s.azimuth.into()),
+                                    ("elevation", s.elevation.into()),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                );
+            }
+        }
         Self {
             view,
             request,
@@ -505,7 +534,7 @@ impl<'a> Semantics<'a> {
     }
 
     /// Normalizes the private compatibility copy; the report is populated on rejection too.
-    fn run(&mut self) -> Result<Vec<CopyObject<'a>>, Error> {
+    fn run(&mut self, geometry: &geometry::RoomMap) -> Result<Vec<CopyObject<'a>>, Error> {
         let scene = self.view.scene;
         let s = &scene.snapshot;
         let info = &scene.info;
@@ -682,7 +711,7 @@ impl<'a> Semantics<'a> {
                 let row = if track.blocks.is_empty() {
                     self.bed_track(id, object.gain, track)?
                 } else {
-                    self.object_track(id, track, spread_none)?
+                    self.object_track(id, track, spread_none, geometry)?
                 };
                 tracks.push(row);
             }
@@ -768,6 +797,7 @@ impl<'a> Semantics<'a> {
         id: &str,
         track: &mut CopyTrack<'a>,
         spread_none: bool,
+        geometry: &geometry::RoomMap,
     ) -> Result<Value, Error> {
         let info = &self.view.scene.info;
         let frames = info.frames;
@@ -833,6 +863,21 @@ impl<'a> Semantics<'a> {
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v))
             .collect();
+            if !matches!(self.request.geometry, layouts::Geometry::Standard) && p.cartesian != 0 {
+                // Only the renderer's compatibility copy is changed. The report retains
+                // the authored target above and names the position consumed by both kernels.
+                let mapped = geometry.position(Position {
+                    x: p.x,
+                    y: p.y,
+                    z: p.z,
+                });
+                [block.position.x, block.position.y, block.position.z] =
+                    [mapped.x, mapped.y, mapped.z];
+                event.insert(
+                    "reference_room_target_xyz".into(),
+                    floats(&[mapped.x, mapped.y, mapped.z]),
+                );
+            }
             if room_222 {
                 let size = if spread_none { 0. } else { block.width };
                 let target = match room_222_gains(block, size) {
@@ -991,13 +1036,12 @@ fn validate(view: &View, r: &Request, objects: &[CopyObject]) -> Result<(), Erro
         ));
     }
     if info.source_kind != SourceKind::Adm
-        || !r.standard_geometry
         || r.spread == Spread::Mdap
         || r.smoothing_frames != 0
         || !view.scene.snapshot.hoa.is_empty()
     {
         return Err(unsupported(
-            "triple-balance requires ADM input, fixed room geometry, no MDAP/extra smoothing or HOA",
+            "triple-balance requires ADM input, no MDAP/extra smoothing or HOA",
             Vec::new(),
         ));
     }
@@ -1257,7 +1301,9 @@ pub fn prepare(r: &Request, log: &mut Log) -> Outcome {
         },
         r,
     );
-    let objects = match semantics.run() {
+    let objects = match geometry::RoomMap::new(r.layout_id, &r.geometry)
+        .and_then(|map| semantics.run(&map))
+    {
         Ok(objects) => objects,
         Err(e) => {
             let report = semantics.publish(Some(&e));
@@ -1279,6 +1325,12 @@ fn prepare_copy(
     log: &mut Log,
 ) -> Result<Prepared, Error> {
     validate(view, r, objects)?;
+    if !matches!(r.geometry, layouts::Geometry::Standard) {
+        log(
+            Level::Info,
+            format!("speaker geometry: {}", r.geometry.name()).into_bytes(),
+        );
+    }
     let layout_id = std::str::from_utf8(r.layout_id).unwrap_or("");
     let Some(spec) = layouts::find(layout_id, &layouts::Geometry::Standard) else {
         return Err(unsupported(

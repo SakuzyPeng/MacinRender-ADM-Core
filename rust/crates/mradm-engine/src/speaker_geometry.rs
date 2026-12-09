@@ -138,14 +138,17 @@ pub(crate) fn validate(
     layout: &[u8],
 ) -> Result<(), Error> {
     if let Geometry::Custom(profile) = geometry {
-        if !matches!(renderer, Selection::Ear | Selection::Saf) {
+        if !matches!(
+            renderer,
+            Selection::Ear | Selection::Saf | Selection::TripleBalance
+        ) {
             return Err(Error::new(
                 code::UNSUPPORTED,
-                "Custom speaker geometry requires EAR or SAF VBAP loudspeaker output",
+                "Custom speaker geometry requires EAR, SAF VBAP or Triple Balance loudspeaker output",
                 "",
             ));
         }
-        if profile.id.as_bytes() != layout {
+        if profile.id.as_bytes() != layout && canonical_layout(layout) != Some(profile.id) {
             return Err(invalid(format!(
                 "Speaker geometry for '{}' cannot be used with output layout '{}'",
                 profile.id,

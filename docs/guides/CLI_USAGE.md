@@ -165,7 +165,7 @@ EAR / SAF 的输出扬声器几何可用 `--speaker-geometry standard|apple` 切
 没有本项目 `9.1.4` 和内部 speaker-stereo 的对应固定布局，因此这两种组合会明确报 unsupported。
 Apple 后端始终使用 CoreAudio 几何，不受该选项影响；LFE 不参与几何切换。
 
-**按实际摆位渲染。** 对于已有的多声道扬声器布局，可以导出标准坐标模板，按听音位实测方向修改，再交给 EAR 或 SAF VBAP。方位角以正前方为 0°，向左为正，范围为 [−180°, 180°]。仰角向上为正，范围为 [−90°, 90°]。
+**按实际摆位渲染。** 对于已有的多声道扬声器布局，可以导出标准坐标模板，按听音位实测方向修改，再交给 EAR、SAF VBAP 或 Triple Balance。方位角以正前方为 0°，向左为正，范围为 [−180°, 180°]。仰角向上为正，范围为 [−90°, 90°]。
 
 ```sh
 mradm speaker-geometry-template 7.1.4 > speakers.json
@@ -175,7 +175,9 @@ mradm render -i input.wav -o output.wav --renderer saf --output-layout 7.1.4 --s
 
 [7.1.4 配置示例](../../examples/speaker-geometry-7.1.4.json)只修改前上方的两只音箱。`speakers` 至少保留一项，省略的音箱沿用 `standard` 位置。保留模板的 `schema`、`output_layout` 和各音箱的原始 `label`。布局不匹配、未知或重复标签、LFE、重合方向、越界角度都会报错。不要同时传 `--speaker-geometry` 和 `--speaker-geometry-file`。
 
-桌面端批渲染可在“扬声器几何”旁点 **＋** 选择 JSON 文件，再从下拉框切回预设。坐标只用于渲染，文件的声道数、标签、顺序和 LFE 路由保持不变。此配置不设置距离、补偿延时或电平。Apple 渲染器、双耳、HOA、Triple Balance 和系统空间音频监听不接受此文件。
+桌面端批渲染可在“扬声器几何”旁点 **＋** 选择 JSON 文件，再从下拉框切回预设。坐标只用于渲染，文件的声道数、标签、顺序和 LFE 路由保持不变。此配置不设置距离、补偿延时或电平。Apple 渲染器、双耳、HOA 和系统空间音频监听不接受此文件。
+
+Triple Balance 在其支持的布局中同样接受 `--speaker-geometry apple` 或实测文件。Standard 模式支持 7.1.4、9.1.6 和实验性 22.2。D 模式支持 48 kHz 的 9.1.6 和实验性 22.2 离线渲染。[坐标换算与布局校验](../architecture/TRIPLE_BALANCE_RENDERER.md#扬声器几何)说明了对象和固定 7.1.2 bed 的行为。
 
 DirectSpeakers 可用 `--direct-speakers-routing auto|label|position|matrix` 切换。默认 `auto` 在 SAF / Apple
 扬声器上解析为 `label`：先精确
@@ -232,8 +234,8 @@ Apple binaural 的 `auto` 仍为 `position`，显式 `label` 返回 unsupported�
 | `--input-layout auto\|5.1\|5.1.2\|7.1\|5.1.4\|7.1.4\|9.1.4\|9.1.6\|22.2` | 普通 WAVE 输入布局；`auto` 优先 ADM，其次识别 channel mask | `auto` |
 | `--input-channels <csv>` | 自定义普通输入标签，严格按文件声道顺序；与显式 `--input-layout` 二选一 | 关闭 |
 | `--output-layout <layout>` | 输出语义或布局：`binaural`、多声道布局或 `hoa3` | `binaural` |
-| `--speaker-geometry-file <json>` | 使用所选扬声器布局的实测方向（EAR / SAF） | 无 |
-| `--speaker-geometry standard\|apple` | EAR / SAF 输出扬声器坐标；Apple 后端始终使用 CoreAudio 几何 | `standard` |
+| `--speaker-geometry-file <json>` | 使用所选扬声器布局的实测方向（EAR / SAF / Triple Balance） | 无 |
+| `--speaker-geometry standard\|apple` | EAR / SAF / Triple Balance 输出扬声器坐标。Apple 后端固定使用 CoreAudio 几何 | `standard` |
 | `--direct-speakers-routing auto\|label\|position\|matrix` | DirectSpeakers 原生、标签、位置或自定义标签矩阵路由 | `auto` |
 | `--direct-speakers-matrix <path>` | `matrix` 模式所需的严格 v1 稀疏矩阵 JSON | 关闭 |
 | `--output-bit-depth f32\|i24\|i16` | WAV 输出位深（CAF 固定 float32，指定 `i24` / `i16` 时报错；FLAC 固定 24-bit / 最多 8 声道） | `f32` |

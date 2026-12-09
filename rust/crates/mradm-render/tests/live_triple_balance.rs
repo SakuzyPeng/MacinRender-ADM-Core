@@ -13,7 +13,7 @@ const BED: [&str; 10] = [
 fn config(layout: &'static str) -> Config<'static> {
     Config {
         layout_id: layout.as_bytes(),
-        standard_geometry: true,
+        geometry: Default::default(),
         spread: Spread::Automatic,
         has_sofa: false,
         sample_rate: 48000,
@@ -131,15 +131,14 @@ fn creation_checks_keep_the_cpp_texts() {
     );
     let fixed = Some((
         2,
-        "Live Triple Balance requires fixed room geometry, no MDAP/SOFA and 48 kHz for 22.2"
-            .to_owned(),
+        "Live Triple Balance requires no MDAP/SOFA and 48 kHz for 22.2".to_owned(),
     ));
     assert_eq!(
         new(Config {
-            standard_geometry: false,
+            geometry: mradm_scene::layouts::Geometry::Apple,
             ..config("7.1.4")
         }),
-        fixed
+        None
     );
     assert_eq!(
         new(Config {

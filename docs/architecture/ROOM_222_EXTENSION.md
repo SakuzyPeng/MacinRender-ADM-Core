@@ -22,7 +22,7 @@
 - 等尺寸 `width=height=depth=size∈[0,1]`；三轴独立尺寸继续 unsupported。
 - 单个完整、前 10 路按 RC 标签顺序绑定的 7.1.2 bed，可与对象混合。
 - 源增益、mute、起止及块时间沿用兼容语义准备层；用户对象和 bed 通道增益／静音独立生效。
-- `spread=none` 明确关闭尺寸，走本布局的点源路径；MDAP、额外 geometry、positionOffset、未验证修饰字段、
+- `spread=none` 明确关闭尺寸，走本布局的点源路径；扬声器摆位可按 [Triple Balance 扬声器几何](TRIPLE_BALANCE_RENDERER.md#扬声器几何) 调整。MDAP、positionOffset、未验证修饰字段、
   嵌套对象、多 bed 等限制保留。旧 7.1.4／9.1.6 的 XYZ 范围及已验证字段组合保持原样。
 
 优先交付 CAF：写入 CoreAudio `CICP_13`，已实测 `afinfo` 显示完整 22.2 标签。

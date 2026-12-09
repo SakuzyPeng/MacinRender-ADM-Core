@@ -206,7 +206,12 @@ fn expected(row: &Value) -> (Vec<(u32, String, String)>, String) {
         format!(
             "error {} {} | {}",
             field(e, "code").as_f64().unwrap(),
-            field(e, "message").as_str().unwrap(),
+            // The reference rejection remains valid for MDAP/smoothing. Speaker
+            // geometry is now selectable and is no longer named in that diagnostic.
+            field(e, "message").as_str().unwrap().replace(
+                "ADM input, fixed room geometry, no MDAP",
+                "ADM input, no MDAP"
+            ),
             field(e, "context").as_str().unwrap()
         )
     } else {

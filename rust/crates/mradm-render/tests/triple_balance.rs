@@ -147,7 +147,7 @@ struct Options {
     mode: Mode,
     spread: Spread,
     split_power: bool,
-    standard_geometry: bool,
+    geometry: mradm_scene::layouts::Geometry,
     smoothing_frames: u32,
     routing: Routing,
     input_layout: Option<String>,
@@ -160,7 +160,7 @@ fn options(args: &[Value]) -> Options {
         mode: Mode::Standard,
         spread: Spread::Automatic,
         split_power: false,
-        standard_geometry: true,
+        geometry: Default::default(),
         smoothing_frames: 0,
         routing: Routing::Automatic,
         input_layout: None,
@@ -188,7 +188,13 @@ fn options(args: &[Value]) -> Options {
                 }
             }
             "--lfe-routing" => o.split_power = v == "split-power",
-            "--speaker-geometry" => o.standard_geometry = v == "standard",
+            "--speaker-geometry" => {
+                o.geometry = if v == "standard" {
+                    Default::default()
+                } else {
+                    mradm_scene::layouts::Geometry::Apple
+                }
+            }
             "--object-smoothing-frames" => o.smoothing_frames = v.parse().unwrap(),
             "--direct-speakers-routing" => {
                 o.routing = match v {
@@ -215,6 +221,16 @@ fn level(l: Level) -> &'static str {
 
 /// The frozen C++ bdc0a30 oracle predates native levels. Check the new level decisions before
 /// projecting just those fields back to that oracle; all spatial/timing/rejection fields stay exact.
+// The old diagnostic also listed fixed geometry, which is now selectable.
+fn legacy_diagnostic(message: &str) -> &str {
+    match message {
+        "triple-balance requires ADM input, no MDAP/extra smoothing or HOA" => {
+            "triple-balance requires ADM input, fixed room geometry, no MDAP/extra smoothing or HOA"
+        }
+        message => message,
+    }
+}
+
 fn legacy_level_report(mut report: Value) -> Value {
     let user_level = |row: &mradm_json::Map| {
         if row["user_mute"].as_bool() == Some(true) {
@@ -226,6 +242,11 @@ fn legacy_level_report(mut report: Value) -> Value {
     let Value::Object(doc) = &mut report else {
         panic!("report object")
     };
+    if let Some(Value::Object(e)) = doc.get_mut("error")
+        && let Some(message) = e.get("message").and_then(Value::as_str)
+    {
+        e.insert("message".into(), legacy_diagnostic(message).into());
+    }
     for kind in ["objects", "beds"] {
         let Some(Value::Array(objects)) = doc.get_mut(kind) else {
             continue;
@@ -344,7 +365,7 @@ fn preparation_reproduces_the_cpp_goldens() {
             mode: o.mode,
             spread: o.spread,
             split_power: o.split_power,
-            standard_geometry: o.standard_geometry,
+            geometry: o.geometry,
             smoothing_frames: o.smoothing_frames,
             routing: o.routing,
             has_matrix: false,
@@ -357,6 +378,16 @@ fn preparation_reproduces_the_cpp_goldens() {
                 String::from_utf8(text).unwrap().into(),
             ]))
         });
+        if matches!(request.geometry, mradm_scene::layouts::Geometry::Apple) {
+            // The three frozen Apple-profile rejections predate installed speaker geometry.
+            assert_eq!(get(want, "exit").as_f64(), Some(1.));
+            assert!(outcome.result.is_ok(), "case {index}: {}", outcome.report);
+            let report = mradm_json::parse(outcome.report.as_bytes()).unwrap();
+            assert_eq!(get(&report, "speaker_geometry").as_str(), Some("apple"));
+            checked += 1;
+            prepared += 1;
+            continue;
+        }
         let report = legacy_level_report(mradm_json::parse(outcome.report.as_bytes()).unwrap());
         if let Some(sample) = samples.get(&(index as u64)) {
             assert_eq!(
@@ -378,14 +409,14 @@ fn preparation_reproduces_the_cpp_goldens() {
             }
             Err(e) => assert_eq!(
                 get(want, "error").as_str().map(str::as_bytes),
-                Some(&e.message[..]),
+                Some(legacy_diagnostic(std::str::from_utf8(&e.message).unwrap()).as_bytes()),
                 "case {index} error"
             ),
         }
         checked += 1;
     }
     std::fs::remove_dir_all(&temp).unwrap();
-    assert_eq!((checked, prepared), (1294, 470));
+    assert_eq!((checked, prepared), (1294, 473));
 }
 
 fn request<'a>(scene: &'a RenderScene, layout: &'a str) -> Request<'a> {
@@ -395,7 +426,7 @@ fn request<'a>(scene: &'a RenderScene, layout: &'a str) -> Request<'a> {
         mode: Mode::Standard,
         spread: Spread::Automatic,
         split_power: false,
-        standard_geometry: true,
+        geometry: Default::default(),
         smoothing_frames: 0,
         routing: Routing::Automatic,
         has_matrix: false,
@@ -1089,5 +1120,64 @@ fn a_late_first_event_snaps_to_zero_below_one_control_block_else_follows_a_defau
             at_zero[..512 * 16],
             "rtime {rtime} follows the default first"
         );
+    }
+}
+
+#[test]
+fn installed_geometry_preserves_complete_bed_and_split_lfe_pcm() {
+    use mradm_scene::layouts::Geometry;
+    let frames = 4096;
+    let tracks = RC
+        .iter()
+        .map(|&label| TrackSpec {
+            blocks: vec![],
+            direct: vec![(vec![label], direct_block(0, u64::MAX))],
+        })
+        .collect();
+    let scene = common::scene_channels(
+        vec![ObjectSpec {
+            id: "bed",
+            gain: 1.,
+            end: u64::MAX,
+            tracks,
+        }],
+        frames,
+        10,
+    );
+    let input = common::input_channels(
+        &(0..frames as usize * 10)
+            .map(|i| 0.01 * ((i % 10 + 1) as f32))
+            .collect::<Vec<_>>(),
+        10,
+    );
+    for (mode, layout, outputs) in LEVEL_MODES {
+        let pcm = |geometry| {
+            let mut r = request(&scene, layout);
+            r.mode = mode;
+            r.split_power = layout == "9+10+3";
+            r.geometry = geometry;
+            let plan = triple_balance::prepare(&r, &mut |_, _| {})
+                .result
+                .unwrap()
+                .plan;
+            render_offline(
+                Kernel::TripleBalance(plan),
+                &input,
+                outputs,
+                frames,
+                0,
+                None,
+            )
+            .unwrap()
+        };
+        let expected = pcm(Geometry::Standard);
+        assert!(expected[expected.len() - outputs + 3] > 0.);
+        if outputs == 24 {
+            assert_eq!(
+                expected[expected.len() - 24 + 3],
+                expected[expected.len() - 24 + 9]
+            );
+        }
+        assert!(expected == pcm(Geometry::Apple));
     }
 }

@@ -10,10 +10,11 @@ use crate::live::{
     default_state, field, level_for, valid_state,
 };
 use crate::routing::{self, Error};
-use crate::triple_balance::tb_layout;
+use crate::triple_balance::{geometry::RoomMap, tb_layout};
 use mradm_dsp::diagnostics::{ENABLED, Words, process};
 use mradm_dsp::triple_balance::live::{LEVEL, Mixer, POSITION, SIZE, TbLiveCommand, TbLiveElement};
 use mradm_dsp::triple_balance::{Layout, Position, bed};
+use mradm_scene::layouts::Geometry;
 use std::collections::HashMap;
 
 pub const SPREAD_NONE_WARNING: &str =
@@ -29,7 +30,7 @@ pub enum Spread {
 
 pub struct Config<'a> {
     pub layout_id: &'a [u8],
-    pub standard_geometry: bool,
+    pub geometry: Geometry,
     pub spread: Spread,
     pub has_sofa: bool,
     pub sample_rate: u32,
@@ -92,6 +93,7 @@ struct Staged {
 
 pub struct Renderer {
     layout: Layout,
+    geometry: RoomMap,
     spread_none: bool,
     sample_rate: u32,
     split_power: bool,
@@ -118,18 +120,18 @@ impl Renderer {
     pub fn new(config: &Config) -> Result<Self, Error> {
         let layout = tb_layout(config.layout_id)
             .ok_or_else(|| error(2, "Unsupported Triple Balance layout"))?;
-        if !config.standard_geometry
-            || config.spread == Spread::Mdap
+        if config.spread == Spread::Mdap
             || config.has_sofa
             || (layout == Layout::Room222 && config.sample_rate != 48000)
         {
             return Err(error(
                 2,
-                "Live Triple Balance requires fixed room geometry, no MDAP/SOFA and 48 kHz for 22.2",
+                "Live Triple Balance requires no MDAP/SOFA and 48 kHz for 22.2",
             ));
         }
         Ok(Self {
             layout,
+            geometry: RoomMap::new(config.layout_id, &config.geometry)?,
             spread_none: config.spread == Spread::None,
             sample_rate: config.sample_rate,
             split_power: config.split_power,
@@ -477,17 +479,22 @@ impl Renderer {
 
     fn command(&self, i: usize, offset: u32, duration: u32, fields: u32) -> TbLiveCommand {
         let state = &self.staged[i].target;
-        let [x, y, z] = if self.elements[i].role == Role::Object {
-            state.position
+        let position = if self.elements[i].role == Role::Object {
+            let [x, y, z] = state.position;
+            self.geometry.position(Position { x, y, z })
         } else {
-            [0., 1., 0.]
+            Position {
+                x: 0.,
+                y: 1.,
+                z: 0.,
+            }
         };
         TbLiveCommand {
             element: i as u32,
             offset,
             duration,
             fields,
-            position: Position { x, y, z },
+            position,
             size: if self.spread_none { 0. } else { state.width },
             level: level_for(state),
         }

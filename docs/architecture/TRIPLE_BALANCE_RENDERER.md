@@ -16,6 +16,20 @@ C++ 使用 `RendererSelection::triple_balance` 或 `create_triple_balance_render
 C ABI v1.43 使用 `ADM_RENDERER_TRIPLE_BALANCE = 7`。
 GUI 批量渲染通过相同的能力查询和枚举显示 Triple Balance。`auto` 的原有选择策略不变。
 
+## 扬声器几何
+
+`standard` 保留参考房间和既有 PCM。选 `apple` 使用项目内置的 CoreAudio 方位角和仰角，在 macOS、Windows 上均可使用。实测布局复用与 EAR、SAF 相同的 [JSON 模板与文件选项](../guides/CLI_USAGE.md)。桌面端批渲染可同时选择 Triple Balance 模式和扬声器几何。
+
+```sh
+mradm speaker-geometry-template 7.1.4 > speakers.json
+# 按实测摆位修改 speakers.json 中的 azimuth 和 elevation
+mradm render -i input.wav -o output.wav --renderer triple-balance --output-layout 7.1.4 --speaker-geometry-file speakers.json
+```
+
+对象的 XYZ 是矩形房间坐标。例如 7.1.4 的左前角对应标称方位 +30°。渲染器把房间节点与同一声道的标称方向、实际方向配对。它用标称方向的凸包划分三角区域，在每个区域内将对象方向从房间换算到标称声学方向，再按实际扬声器方向换回参考房间。这个换算保留原点及 `max(|X|, |Y|, |Z|)`。7.1.4、9.1.6 没有下层，换算到地平线下的方向投影回水平面。没有实体音箱的极点仅辅助坐标换算，不增加输出声道。导致区域退化或交叠的摆位会报错，Scene 切换失败时保留当前渲染器。
+
+换算只作用于对象位置目标，发生在原有平滑、量化和尺寸计算之前。对象尺寸、控制时钟、去相关、7.1.2 bed 和 LFE 路由均沿用原模式。只更改摆位时不会调整距离、延时或电平，也不修改输入 ADM。选择 Apple 或自定义几何后，语义报告会列出实际扬声器方向，每个 Cartesian 事件分别记录原始 `target_xyz` 和换算后的 `reference_room_target_xyz`。非标准几何是本项目的扩展，参考 PCM 对照仍以 `standard` 为准。
+
 ## D mode
 
 `--triple-balance-mode standard|d` 选择模式，默认 `standard` 保留现有行为。
@@ -63,7 +77,7 @@ C ABI v1.45 新增 `adm_render_options_set_triple_balance_mode`，既有结构�
 - 非零尺寸限已验证的 48 kHz、等尺寸 `width=height=depth`、size ∈ [0,1]。
   22.2 全路径要求 48 kHz。对象来源语义与时间限制仍按原有校验执行。
 - `--speaker-spread-mode auto` 使用尺寸内核，`none` 明确忽略尺寸。
-- 固定房间几何；拒绝 Apple 几何、MDAP、额外平滑、自定义 bed 路由、HOA、
+- 支持预设及实测扬声器几何。拒绝 MDAP、额外平滑、自定义 bed 路由、HOA、
   positionOffset、channelLock、divergence、screenRef、headLocked 和其他未验证组合。
 - 支持离线窗口渲染及重复使用 prepared metadata。有状态尺寸分支从第 0 帧预热，
   窗口之外的音频不写出、不进入该窗口计量。实时流通过同一块处理内核输出 PCM。
@@ -152,7 +166,7 @@ ramp。多次更新可以位于同一控制块甚至同一采样点，按提交�
 - bed 必须包含一组完整的十个标准 7.1.2 通道。RC、BS.2051 和现有 DAW 别名经公共
   标签规范化映射到固定路由；PCM 按 element ID 绑定，描述符可乱序。单个 LFE role 的空标签
   按 LFE1 解释。重复／缺失标签、多 bed 身份及显式 bed 位置覆盖被拒绝。
-- MDAP、Apple 几何、SOFA、非等尺寸、divergence、channelLock、screenRef、headLocked
+- MDAP、SOFA、非等尺寸、divergence、channelLock、screenRef、headLocked
   等未支持组合严格报错；不会回退到其他声像算法。配置错误同步返回；worker 中发现的
   不支持状态通过 FAILED 状态与结构化 backend diagnostic 报告。
 - 后端切换保持现有输出声道数和采样率限制，并使用 2048 输入帧交叉淡化。

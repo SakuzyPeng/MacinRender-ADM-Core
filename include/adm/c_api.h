@@ -126,13 +126,8 @@
  *   gain_db 在该状态下忽略。reserved_v1_29 把 mute 放到旧结构 sizeof 之后，避免旧调用方
  *   末尾对齐填充中的未定义字节被读取。struct_size 未覆盖 mute 时按 0 处理。
  *
- * v1.30 新增（additive，SOVERSION 不变）：
- *   adm_lfe_routing_mode_t + adm_render_options_set_lfe_routing_mode。仅 22.2（9+10+3）
- *   支持 direct 双 LFE 独立直通与单语义 LFE 的 split-power 等功率双路复制。
- *
- * v1.31 新增（additive，SOVERSION 不变）：
- *   adm_speaker_geometry_t + adm_render_options_set_speaker_geometry。EAR / SAF 扬声器输出可在
- *   standard（既有项目/ADM 标称坐标）与 apple（CoreAudio 固定坐标）之间切换。
+ * v1.30 新增 adm_lfe_routing_mode_t 及其 setter，22.2 支持 direct 与 split-power。
+ * v1.31 新增 adm_speaker_geometry_t 及其 setter，EAR / SAF 支持 standard 和 apple 预设。
  *
  * v1.32 新增（additive，SOVERSION 不变）：
  *   adm_direct_speakers_routing_mode_t +
@@ -180,13 +175,13 @@
  * v1.44：Scene stream 支持 Triple Balance，采样精确更新；既有 enum/POD/函数布局不变。
  * v1.45：新增 Triple Balance 模式 setter；D mode 为 48 kHz / 9.1.6、22.2 离线相干尺寸模式。
  * v1.50 新增：左右独立 HpTF 文件/内存配置与双耳状态；共同 auto_trim、完整快照和单一 revision。
- * v1.54 支持基于实测坐标的扬声器几何。配置文件格式见 CLI_USAGE.md。
+ * v1.54 支持实测扬声器几何，v1.55 扩展至 Triple Balance。配置文件格式见 CLI_USAGE.md。
  */
 
 /* ── Version macros ──────────────────────────────────────────────────────── */
 
 #define ADM_API_VERSION_MAJOR 1
-#define ADM_API_VERSION_MINOR 54
+#define ADM_API_VERSION_MINOR 55
 #define ADM_API_VERSION_PATCH 0
 #define ADM_API_VERSION ((ADM_API_VERSION_MAJOR * 10000) + (ADM_API_VERSION_MINOR * 100) + ADM_API_VERSION_PATCH)
 
@@ -558,14 +553,15 @@ adm_error_code_t adm_render_options_set_triple_balance_mode(adm_render_options_t
                                                             adm_triple_balance_mode_t mode) ADM_API_NOEXCEPT;
 adm_error_code_t adm_render_options_set_binaural_spread_mode(adm_render_options_t* opts,
                                                              adm_binaural_spread_mode_t mode) ADM_API_NOEXCEPT;
-/* v1.31. Select effective EAR / SAF output-speaker coordinates. The Apple renderer
+/* v1.31. Select EAR / SAF / Triple Balance output-speaker coordinates. The Apple renderer
  * always uses its CoreAudio layout geometry. NULL opts is a safe no-op returning OK. */
 adm_error_code_t adm_render_options_set_speaker_geometry(adm_render_options_t* opts,
                                                          adm_speaker_geometry_t geometry) ADM_API_NOEXCEPT;
-/* v1.54: load measured directions for EAR/SAF synchronously from UTF-8 JSON or a UTF-8 path.
+/* v1.54: load measured directions for EAR/SAF/Triple Balance synchronously from UTF-8 JSON or a UTF-8 path.
  * NULL source selects standard. On failure the previous geometry stays active. Optional out_error
  * receives NULL or an owned diagnostic (adm_free_string). See docs/guides/CLI_USAGE.en.md. */
-adm_error_code_t adm_render_options_set_speaker_geometry_json(adm_render_options_t* opts, const char* json,
+adm_error_code_t adm_render_options_set_speaker_geometry_json(adm_render_options_t* opts,
+                                                              const char* json,
                                                               char** out_error) ADM_API_NOEXCEPT;
 adm_error_code_t adm_render_options_set_speaker_geometry_file(adm_render_options_t* opts,
                                                               const char* path,
@@ -1749,10 +1745,12 @@ static_assert(sizeof(adm_scene_diagnostic_code_t) == sizeof(int));
 adm_error_code_t adm_create_scene_stream(adm_context_t* context,
                                          const adm_scene_stream_config_t* config,
                                          adm_scene_stream_t** out) ADM_API_NOEXCEPT;
-/* v1.54: SAF VBAP with measured directions. Set rendering.speaker_geometry to STANDARD for JSON.
+/* Measured directions for SAF VBAP (v1.54) and Triple Balance (v1.55). JSON requires STANDARD in speaker_geometry.
  * NULL json uses the configured preset. The stream owns its geometry after the call. */
 adm_error_code_t adm_create_scene_stream_with_speaker_geometry(adm_context_t* context,
-    const adm_scene_stream_config_t* config, const char* json, adm_scene_stream_t** out) ADM_API_NOEXCEPT;
+                                                               const adm_scene_stream_config_t* config,
+                                                               const char* json,
+                                                               adm_scene_stream_t** out) ADM_API_NOEXCEPT;
 void adm_destroy_scene_stream(adm_scene_stream_t* stream) ADM_API_NOEXCEPT;
 const char* adm_scene_stream_last_error_message(const adm_scene_stream_t* stream) ADM_API_NOEXCEPT;
 adm_error_code_t adm_scene_stream_get_output_format(adm_scene_stream_t* stream,
@@ -1906,7 +1904,9 @@ adm_error_code_t adm_scene_stream_switch_backend_ex(const adm_scene_stream_t* st
                                                     char** out_error) ADM_API_NOEXCEPT;
 /* As switch_backend_ex, with the same JSON and preset rules as Scene creation. */
 adm_error_code_t adm_scene_stream_switch_backend_with_speaker_geometry(const adm_scene_stream_t* stream,
-    const adm_scene_renderer_config_t* config, const char* json, char** out_error) ADM_API_NOEXCEPT;
+                                                                       const adm_scene_renderer_config_t* config,
+                                                                       const char* json,
+                                                                       char** out_error) ADM_API_NOEXCEPT;
 
 /* ── Native room rendering (v1.46, additive) ────────────────────────────────
  * Load, inspect and creation may allocate and read files. Active sessions retain resources in memory.
