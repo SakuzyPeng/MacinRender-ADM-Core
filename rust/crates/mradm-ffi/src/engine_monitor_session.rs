@@ -255,6 +255,33 @@ impl SessionHost for ShellHost {
             }),
         })
     }
+    fn device_route_changed(&self, current: &Choice, next: &Choice) -> bool {
+        if !self.devices.as_ref().is_some_and(Devices::system_spatial) {
+            return false;
+        }
+        if current.system_spatial != next.system_spatial {
+            return true;
+        }
+        if !next.system_spatial {
+            return false;
+        }
+        let layout = normalize_output_layout(&next.request.output_layout);
+        if layout != normalize_output_layout(&current.request.output_layout) {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            crate::windows_spatial::dynamic_positions_changed(
+                &layout,
+                &current.request.geometry,
+                &next.request.geometry,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
     fn open_apple(
         &self,
         plan: &AppleOpen<'_>,

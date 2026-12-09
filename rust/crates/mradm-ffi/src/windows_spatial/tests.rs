@@ -7,6 +7,33 @@ use windows::Win32::{
 };
 
 #[test]
+fn only_changed_dynamic_positions_require_a_new_spatial_bed() {
+    use super::dynamic_positions_changed;
+    let dts = Geometry::from_preset_name(b"dts-headphone-x").unwrap();
+    assert!(dynamic_positions_changed(
+        "9+10+3",
+        &Geometry::Standard,
+        &dts
+    ));
+    assert!(!dynamic_positions_changed("9+10+3", &dts, &dts));
+    assert!(!dynamic_positions_changed(
+        "8.1.4.4",
+        &Geometry::Standard,
+        &dts
+    ));
+    assert!(!dynamic_positions_changed(
+        "9.1.6",
+        &Geometry::Standard,
+        &dts
+    ));
+    assert!(dynamic_positions_changed(
+        "9.1.6",
+        &Geometry::Standard,
+        &Geometry::Apple
+    ));
+}
+
+#[test]
 fn public_layouts_match_the_object_routing_plans() {
     let capabilities = layouts();
     let expected = [

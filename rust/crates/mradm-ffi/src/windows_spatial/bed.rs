@@ -38,6 +38,24 @@ const LAYOUTS: &[Layout] = &[
     Layout { id: "8.1.4.4", name: "8.1.4.4", channels: &[FL, FR, FC, LFE, SL, SR, BL, BR, TFL, TFR, TBL, TBR, BFL, BFR, BBL, BBR, BC] },
 ];
 
+/// Static objects are placed by Windows. Only changed coordinates on dynamic
+/// routes require a new device when switching between presets on the same layout.
+pub(crate) fn dynamic_positions_changed(id: &str, before: &Geometry, after: &Geometry) -> bool {
+    if before == after {
+        return false;
+    }
+    let Some(plan) = LAYOUTS.iter().find(|p| p.id == id) else {
+        return true;
+    };
+    let (Some(a), Some(b)) = (layouts::find(id, before), layouts::find(id, after)) else {
+        return true;
+    };
+    plan.channels.iter().enumerate().any(|(i, &kind)| {
+        let (p, q) = (&a.speakers[i], &b.speakers[i]);
+        kind == DYNAMIC && (p.azimuth != q.azimuth || p.elevation != q.elevation)
+    })
+}
+
 pub(crate) fn layouts() -> Vec<SpatialLayout> {
     LAYOUTS
         .iter()

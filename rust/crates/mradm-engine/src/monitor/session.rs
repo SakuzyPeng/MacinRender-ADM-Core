@@ -66,6 +66,10 @@ pub trait SessionHost: backend::Host + Send + Sync {
     /// The output device for `choice` on `device_id` ("" = default): the system-spatial sink for a
     /// system-spatial choice, otherwise the hardware device.
     fn device(&self, choice: &Choice, device_id: &[u8]) -> Arc<dyn Device>;
+    /// Whether the open device must be replaced to submit the new choice correctly.
+    fn device_route_changed(&self, _current: &Choice, _next: &Choice) -> bool {
+        false
+    }
     /// The Apple island's stream; `log` appends a line (level, module, message) to the session's
     /// log buffer.
     fn open_apple(
@@ -522,8 +526,12 @@ impl Session {
                 "monitor backend switch requires the same sample rate",
             ));
         }
-        if stream.renders_orientation_at_output() != m.output_stage() {
-            // The ring layout is fixed per engine: rebuild it on the same device.
+        let route_changed = inner
+            .current
+            .as_ref()
+            .is_some_and(|current| self.host.device_route_changed(current, &choice));
+        if stream.renders_orientation_at_output() != m.output_stage() || route_changed {
+            // Both the ring format and the device routing are fixed at construction.
             drop(stream);
             let status = m.status();
             let (playhead, playing) = (status.playhead_frames, status.state == State::Playing);

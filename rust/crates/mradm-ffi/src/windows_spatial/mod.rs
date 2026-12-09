@@ -8,7 +8,7 @@ use crate::render::{
     engine_scene_output::EngineSceneDeviceProgress,
 };
 use bed::Bed;
-pub(crate) use bed::layouts;
+pub(crate) use bed::{dynamic_positions_changed, layouts};
 use mradm_engine::request::{Error, code};
 use mradm_scene::layouts::Geometry;
 use std::{

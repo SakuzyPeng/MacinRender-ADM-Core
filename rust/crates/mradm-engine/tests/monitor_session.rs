@@ -142,6 +142,7 @@ impl Source for Stream {
 #[derive(Default)]
 struct Calls {
     devices: Vec<Vec<u8>>,
+    device_presets: Vec<Option<u32>>,
     starts: usize,
     device_failed: bool,
     using_fallback: bool,
@@ -228,7 +229,17 @@ impl SessionHost for Host {
     fn apple(&self) -> bool {
         true
     }
-    fn device(&self, _: &Choice, device_id: &[u8]) -> Arc<dyn Device> {
+    fn device_route_changed(&self, current: &Choice, next: &Choice) -> bool {
+        current.system_spatial
+            && next.system_spatial
+            && current.request.geometry != next.request.geometry
+    }
+    fn device(&self, choice: &Choice, device_id: &[u8]) -> Arc<dyn Device> {
+        self.calls
+            .lock()
+            .unwrap()
+            .device_presets
+            .push(choice.request.geometry.preset_id());
         self.calls.lock().unwrap().devices.push(device_id.to_vec());
         Arc::new(MockDevice {
             id: device_id.to_vec(),
@@ -606,6 +617,30 @@ fn output_stage_flips_rebuild_and_restore_the_session() {
         status.state == State::Playing && status.playhead_frames == 24000
     }));
     let calls = f.host.calls.lock().unwrap();
+    assert_eq!((calls.starts, calls.stops), (2, 1));
+}
+
+#[test]
+fn spatial_preset_switch_reopens_the_device_and_restores_playback() {
+    use mradm_engine::request::Selection;
+    use mradm_scene::layouts::Geometry;
+    let f = fixture(Vec::new());
+    let mut choice = f.choice(1, true);
+    choice.request.renderer = Selection::Saf as u32;
+    choice.request.output_layout = "22.2".into();
+    let s = Session::create(choice.clone(), RATE, 48000, b"", f.host.clone()).unwrap();
+    s.seek_seconds(0.5).unwrap();
+    assert!(eventually(|| playhead(&s) == 24000));
+    s.play();
+    choice.request.geometry = Geometry::from_preset_name(b"dts-headphone-x").unwrap();
+    s.switch_backend(choice.clone()).unwrap();
+    assert!(eventually(|| {
+        let status = s.status().unwrap();
+        status.state == State::Playing && status.playhead_frames == 24000
+    }));
+    s.switch_backend(choice).unwrap();
+    let calls = f.host.calls.lock().unwrap();
+    assert_eq!(calls.device_presets, [Some(0), Some(5)]);
     assert_eq!((calls.starts, calls.stops), (2, 1));
 }
 
