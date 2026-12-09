@@ -1,5 +1,7 @@
 # 普通多声道输入语义
 
+普通 17 声道 WAVE 可显式指定 `--input-layout 8.1.4.4`。见 [8.1.4.4 声道顺序](../architecture/WINDOWS_STATIC_BED.md)。
+
 [English](CHANNEL_BED_INPUT.en.md) | 中文
 
 `mradm render` 除 ADM BWF / BW64 外，也接受没有 ADM 元数据的声道式

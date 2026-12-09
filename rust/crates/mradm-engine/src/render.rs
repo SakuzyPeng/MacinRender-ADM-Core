@@ -2336,7 +2336,10 @@ impl Render {
         let layout = self.layout.as_str();
         let rerender =
             self.sel == Selection::TripleBalance && (layout == "4+7+0" || layout == "9.1.6");
-        let adm = matches!(layout, "binaural" | "4+5+4" | "9.1.6" | "9+10+3" | "hoa3");
+        let adm = matches!(
+            layout,
+            "binaural" | "4+5+4" | "9.1.6" | "9+10+3" | "8.1.4.4" | "hoa3"
+        );
         let mut lines = Vec::new();
         if adm && !rerender && self.r.output_bit_depth == 0 {
             lines.push((

@@ -444,11 +444,7 @@ impl Renderer {
             return Ok(());
         }
         let [x, y, z] = state.position;
-        let floor = if self.layout == Layout::Room222 {
-            -1.
-        } else {
-            0.
-        };
+        let floor = if self.layout.has_floor() { -1. } else { 0. };
         if x.abs() > 1. || y.abs() > 1. || z > 1. || z < floor {
             return Err(unsupported(
                 id,

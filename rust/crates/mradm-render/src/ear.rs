@@ -147,9 +147,9 @@ fn effective_positions(mut layout: Layout, effective: &layouts::Layout) -> Resul
     Ok(layout)
 }
 
-/// 4+5+4 and 9.1.6 are project layouts, not EAR's.
+/// Project-defined layouts use the registered nominal coordinates.
 fn project_layout(id: &str) -> bool {
-    id == "4+5+4" || id == "9.1.6"
+    matches!(id, "4+5+4" | "9.1.6" | "8.1.4.4")
 }
 
 /// The EAR layout of an output layout id. `wav71` renders as `0+7+0` and is reordered after.

@@ -127,6 +127,7 @@ pub fn canonical_layout(layout: &[u8]) -> Option<&'static str> {
         b"9.1.4" | b"4+5+4" => "4+5+4",
         b"7.1.4" | b"atmos714" | b"4+7+0" => "4+7+0",
         b"9.1.6" | b"atmos916" => "9.1.6",
+        b"8.1.4.4" => "8.1.4.4",
         b"22.2" | b"9+10+3" => "9+10+3",
         b"hoa3" => "hoa3",
         _ => return None,
@@ -786,6 +787,9 @@ fn target(r: &OutputRequest<'_>, logs: &mut Vec<Log>) -> Result<OutputTarget, Er
     }
     t.iamf = ext == ".iamf";
     t.iamf_mp4 = r.iamf_mp4 && r.iamf_available;
+    if r.layout == "8.1.4.4" && (t.apac_mpeg4 || t.apac_caf || t.iamf || r.iamf_mp4) {
+        return Err(unsupported("8.1.4.4 has no APAC or IAMF output mapping"));
+    }
     if t.iamf || r.iamf_mp4 {
         t.iamf_layers = iamf_scalable_layers(r.iamf_layers, r.layout, logs)?;
     } else if !r.iamf_layers.is_empty() {

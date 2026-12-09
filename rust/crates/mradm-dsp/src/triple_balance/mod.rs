@@ -40,6 +40,7 @@ pub enum Layout {
     Seven,
     Nine,
     Room222,
+    Bed8144,
 }
 impl Layout {
     pub fn from_code(code: u32) -> Result<Self> {
@@ -47,14 +48,19 @@ impl Layout {
             0 => Ok(Self::Seven),
             1 => Ok(Self::Nine),
             2 => Ok(Self::Room222),
+            3 => Ok(Self::Bed8144),
             _ => Err(invalid()),
         }
+    }
+    pub fn has_floor(self) -> bool {
+        matches!(self, Self::Room222 | Self::Bed8144)
     }
     pub fn channels(self) -> usize {
         match self {
             Self::Seven => 12,
             Self::Nine => 16,
             Self::Room222 => 24,
+            Self::Bed8144 => 17,
         }
     }
 }

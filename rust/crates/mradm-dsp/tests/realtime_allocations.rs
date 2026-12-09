@@ -620,7 +620,12 @@ fn triple_balance_first_process_controls_and_existing_snapshots_do_not_allocate(
         kind: 2,
         gain: 0.75,
     };
-    for layout in [Layout::Seven, Layout::Nine, Layout::Room222] {
+    for layout in [
+        Layout::Seven,
+        Layout::Nine,
+        Layout::Room222,
+        Layout::Bed8144,
+    ] {
         let plan = Arc::new(Plan::new(1, layout, 48000, 10000, &[row], &events, &[]).unwrap());
         let mut session = Session::new(plan, 1024, 960, true).unwrap();
         let mut snapshot = session.snapshot();

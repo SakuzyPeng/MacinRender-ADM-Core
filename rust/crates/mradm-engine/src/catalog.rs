@@ -182,16 +182,23 @@ pub fn triple_balance() -> Backend {
             mode(
                 "standard",
                 "Standard",
-                &["4+7+0", "9.1.6", "9+10+3"],
+                &["4+7+0", "9.1.6", "9+10+3", "8.1.4.4"],
                 &[],
                 true,
             ),
-            mode("d", "D mode", &["9.1.6", "9+10+3"], &[48000], false),
+            mode(
+                "d",
+                "D mode",
+                &["9.1.6", "9+10+3", "8.1.4.4"],
+                &[48000],
+                false,
+            ),
         ],
         layouts: vec![
             layout("4+7+0", "7.1.4", 12, true, 1, true, false),
             layout("9.1.6", "9.1.6", 16, true, 1, true, false),
             layout("9+10+3", "22.2 (experimental)", 24, true, 2, true, false),
+            layout("8.1.4.4", "8.1.4.4", 17, true, 1, true, false),
         ],
         ..Backend::default()
     }

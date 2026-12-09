@@ -14,7 +14,7 @@ fn range(out: &mut String, range: Option<[f32; 2]>) {
 fn layouts_match_the_retired_cpp_tables() {
     let mut out = String::new();
     for (name, geometry) in [("standard", Geometry::Standard), ("apple", Geometry::Apple)] {
-        for layout in layouts(&geometry) {
+        for layout in layouts(&geometry).iter().filter(|l| l.id != "8.1.4.4") {
             writeln!(out, "{name} {} {}", layout.id, layout.display_name).unwrap();
             for s in &layout.speakers {
                 write!(

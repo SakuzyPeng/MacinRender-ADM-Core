@@ -29,7 +29,7 @@ pub struct InputLayout {
     pub wave_mask_channels: Vec<InputChannel>,
 }
 
-const PRESETS: [(&str, &str, u32); 8] = [
+const PRESETS: [(&str, &str, u32); 9] = [
     ("5.1", "0+5+0", 0x003F),
     ("5.1.2", "2+5+0", 0x503F),
     ("7.1", "wav71", 0x063F),
@@ -38,6 +38,7 @@ const PRESETS: [(&str, &str, u32); 8] = [
     ("9.1.4", "4+5+4", 0),
     ("9.1.6", "9.1.6", 0),
     ("22.2", "9+10+3", 0),
+    ("8.1.4.4", "8.1.4.4", 0),
 ];
 
 pub(crate) fn lower(value: &str) -> String {

@@ -1,7 +1,7 @@
 # ADR 0007：C ABI 稳定性承诺与版本策略
 
-> 状态：已接受（已进入阶段 2，当前 ABI 为 stable v1.56）
-> 日期：2026-05-17（增量记录持续更新至 2026-12-09 的 v1.56）
+> 状态：已接受（已进入阶段 2，当前 ABI 为 stable v1.57）
+> 日期：2026-05-17（增量记录持续更新至 2026-12-09 的 v1.57）
 > 适用范围：`adm_c_api` 模块（`include/adm/c_api.h` 与 `src/adm_c_api/`），以及任何通过该 ABI 的下游绑定（GUI（图形用户界面）、Rust CLI、Python/Node/Swift 绑定）。`adm_core` 与 `adm_render*` 的 C++ 内部 API 不受本 ADR 约束。
 > 2026-10-16：[ADR 0021](0021-rust-primary-project.md) 保留本 ADR 的全部兼容规则；实现语言不属于承诺，`adm_c_api.cpp`、`noexcept` 与 CMake `SOVERSION` 等实现条款在 C ABI 迁移期改写。
 
@@ -92,6 +92,10 @@ C ABI 走 **两阶段稳定** 模型：
 - 修改 callback `adm_progress_cb` 形参或调用约定。
 - 修改宏 `ADM_API_VERSION_*` 的含义。
 - 删除导出函数（必须走 deprecation 流程，见下）。
+
+### v1.57（additive，8.1.4.4 静态扬声器床）
+
+已有渲染选项和 Scene 配置接受布局 ID `8.1.4.4`。布局、输入预设、后端和交付格式可通过原能力查询发现。Windows 系统空间音频按 17 个静态对象提交。未新增函数或枚举，POD、既有布局顺序和 SOVERSION 不变。见 [8.1.4.4 声道顺序](../architecture/WINDOWS_STATIC_BED.md)。
 
 ### v1.56（additive，Windows 扬声器几何预设）
 

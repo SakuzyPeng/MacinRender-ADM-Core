@@ -45,6 +45,7 @@ impl WindowsGeometry {
             (b'U', b"110") if layout == "4+5+0" => (top_back, height),
             (b'U', b"135" | b"150") => (top_back, height),
             (b'B', b"045") => (top_front, -height),
+            (b'B', b"135") => (top_back, -height),
             _ => return None,
         };
         Some([if *side == b'-' { -az } else { az }, el])
@@ -62,7 +63,15 @@ impl WindowsGeometry {
             .filter(|l| {
                 matches!(
                     l.id,
-                    "0+5+0" | "2+5+0" | "4+5+0" | "wav71" | "4+7+0" | "4+5+4" | "9.1.6" | "9+10+3"
+                    "0+5+0"
+                        | "2+5+0"
+                        | "4+5+0"
+                        | "wav71"
+                        | "4+7+0"
+                        | "4+5+4"
+                        | "9.1.6"
+                        | "9+10+3"
+                        | "8.1.4.4"
                 )
             })
             .cloned()

@@ -60,6 +60,17 @@ impl Stream {
         let client: ISpatialAudioClient = unsafe { endpoint.Activate(CLSCTX_INPROC_SERVER, None) }
             .map_err(|e| hr(code::UNSUPPORTED, "当前输出设备不支持空间音频(请在 Windows 声音设置中启用 Windows Sonic / Dolby Atmos / DTS 头戴空间音频)", e))?;
 
+        if bed.channels == 17 && bed.dynamic == 0 {
+            let available = unsafe { client.GetNativeStaticObjectTypeMask() }
+                .map_err(|e| hr(code::UNSUPPORTED, "无法查询端点静态对象掩码", e))?;
+            if available.0 & bed.mask.0 != bed.mask.0 {
+                return Err(Error::new(
+                    code::UNSUPPORTED,
+                    "当前端点不支持该布局所需的静态对象",
+                    format!("required={:#x}, available={:#x}", bed.mask.0, available.0),
+                ));
+            }
+        }
         let format = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
             nChannels: 1,

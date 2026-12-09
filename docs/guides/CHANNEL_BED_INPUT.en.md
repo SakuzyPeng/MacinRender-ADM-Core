@@ -1,5 +1,7 @@
 # Ordinary Channel-Bed Input Semantics
 
+For a plain 17-channel WAVE in Windows static bed order, select `--input-layout 8.1.4.4`. See the [channel order](../architecture/WINDOWS_STATIC_BED.md).
+
 English | [中文](CHANNEL_BED_INPUT.md)
 
 `mradm render` accepts channel-based WAVE, RF64, and BW64 files without ADM metadata in addition to ADM BWF / BW64.

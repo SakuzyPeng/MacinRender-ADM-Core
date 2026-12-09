@@ -1084,3 +1084,97 @@ fn windows_direction_presets_export_and_render_without_a_profile_file() {
     );
     assert!(code != 0 && log.contains("loudspeaker output"), "{log}");
 }
+
+#[test]
+fn static_bed_8144_writes_seventeen_identifiable_wave_and_caf_channels() {
+    let Some(exe) = exe() else { return };
+    let dir = Dir::new("static-bed-8144");
+    let input = dir.file("slots.wav");
+    let values: Vec<f32> = (0..17).map(|i| (i + 1) as f32 / 64.).collect();
+    let pcm: Vec<f32> = values.iter().copied().cycle().take(17 * 1024).collect();
+    Wave::new(17, 48000, 24)
+        .write(Path::new(&input), &pcm)
+        .unwrap();
+    for ext in ["wav", "caf"] {
+        let out = dir.file(&format!("out.{ext}"));
+        let (code, text) = run(
+            &exe,
+            &[
+                "render",
+                "-i",
+                &input,
+                "-o",
+                &out,
+                "--renderer",
+                "saf",
+                "--input-layout",
+                "8.1.4.4",
+                "--output-layout",
+                "8.1.4.4",
+                "--speaker-geometry",
+                "windows-sonic",
+                "--no-peak-limit",
+            ],
+        );
+        assert_eq!(code, 0, "{text}");
+        let mut samples = vec![0.; pcm.len()];
+        if ext == "wav" {
+            let mut r =
+                mradm_wav::Reader::new(std::io::BufReader::new(std::fs::File::open(&out).unwrap()))
+                    .unwrap();
+            assert_eq!(r.info().format.channels, 17);
+            let chna = r.chna().unwrap().unwrap();
+            assert_eq!(chna.tracks, 17);
+            assert_eq!(
+                chna.entries
+                    .iter()
+                    .map(|e| e.track_index)
+                    .collect::<Vec<_>>(),
+                (1..=17).collect::<Vec<_>>()
+            );
+            let xml =
+                String::from_utf8(r.metadata(*b"axml", 1024 * 1024).unwrap().unwrap()).unwrap();
+            for label in ["B+045", "B-045", "B+135", "B-135", "M+180"] {
+                assert!(xml.contains(label), "{label}");
+            }
+            assert_eq!(r.read_frames(&mut samples).unwrap(), 1024);
+            // Reimport using the rendered ADM alone: CHNA must bind every distinct
+            // input signal to the correct AXML speaker, including both bottom rears.
+            let roundtrip = dir.file("from-adm.wav");
+            let (code, msg) = run(
+                &exe,
+                &[
+                    "render",
+                    "-i",
+                    &out,
+                    "-o",
+                    &roundtrip,
+                    "--renderer",
+                    "saf",
+                    "--output-layout",
+                    "8.1.4.4",
+                    "--no-peak-limit",
+                ],
+            );
+            assert_eq!(code, 0, "{msg}");
+            let mut reread = mradm_wav::Reader::new(std::io::BufReader::new(
+                std::fs::File::open(roundtrip).unwrap(),
+            ))
+            .unwrap();
+            let mut rebuilt = vec![0.; samples.len()];
+            assert_eq!(reread.read_frames(&mut rebuilt).unwrap(), 1024);
+            assert!(
+                rebuilt == samples,
+                "rendered ADM channel bindings changed the PCM"
+            );
+        } else {
+            let mut r = mradm_wav::caf::Reader::open(Path::new(&out)).unwrap();
+            assert_eq!(r.known_layout(), Some("8.1.4.4"));
+            assert_eq!(r.channels(), 17);
+            assert_eq!(r.read(&mut samples).unwrap(), 1024);
+        }
+        for (a, b) in samples.iter().zip(&pcm) {
+            assert!((a - b).abs() < 1e-6, "{ext}: {a} != {b}");
+        }
+    }
+}

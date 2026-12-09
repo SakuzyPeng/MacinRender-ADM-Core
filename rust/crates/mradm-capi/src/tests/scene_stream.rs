@@ -2206,3 +2206,45 @@ fn scene_accepts_all_four_windows_geometry_ids_without_changing_output_format() 
         );
     }
 }
+
+#[test]
+fn full_static_bed_scene_preserves_bottom_rear_right() {
+    let context = Context::new();
+    for renderer in [SAF, TRIPLE_BALANCE] {
+        let mut c = config();
+        c.rendering.renderer = renderer;
+        c.rendering.output_layout = c"8.1.4.4".as_ptr();
+        let stream = Stream::new(&context, &c);
+        assert_eq!(stream.begin(1, 0), OK);
+        stream.configure_object(1, 1, 0.);
+        let mut frame = Frame::object(1, 1, 0, vec![0.25; 1024]);
+        let [x, y, z] = if renderer == SAF {
+            mradm_dsp::scene_math::direction(-135., -30.)
+        } else {
+            [80. / 155., -80. / 155., -1.]
+        };
+        frame.state().position_x = x;
+        frame.state().position_y = y;
+        frame.state().position_z = z;
+        stream.accept(frame.get());
+        stream.end(1, 1024);
+        let pcm = stream.drain(17, 1024).0;
+        let last = &pcm[pcm.len() - 17..];
+        assert!(
+            last[15] > 0.2
+                && last
+                    .iter()
+                    .enumerate()
+                    .all(|(i, v)| i == 15 || v.abs() < 1e-5),
+            "{last:?}"
+        );
+        for g in 2..=5 {
+            c.rendering.speaker_geometry = g;
+            assert_eq!(
+                unsafe { adm_scene_stream_switch_backend(stream.0, &c.rendering) },
+                OK,
+                "geometry {g}"
+            );
+        }
+    }
+}

@@ -50,7 +50,7 @@ Render examples:
 Ordinary input accepts PCM 16/24/32-bit and IEEE float32 WAVE / RF64 / BW64 with 1–64 channels.
 The default `--input-layout auto` follows an ordered detection path: an `axml` chunk selects ADM import, followed by a
 recognised WAVEFORMATEXTENSIBLE channel mask. Invalid ADM produces an error. Presets are `5.1`, `5.1.2`,
-`7.1`, `5.1.4`, `7.1.4`, `9.1.4`, `9.1.6`, and `22.2`; `--input-channels` provides a constrained custom order.
+`7.1`, `5.1.4`, `7.1.4`, `9.1.4`, `9.1.6`, `8.1.4.4` and `22.2`; `--input-channels` provides a constrained custom order.
 
 Azimuth is positive left, negative right, and `0°` front; elevation is positive up. Aliases have exact semantics:
 `L/FL=M+030` (`+30°`, `0°`), `R/FR=M-030` (`-30°`, `0°`), `C/FC=M+000` (`0°`, `0°`), and
@@ -144,8 +144,11 @@ Direct HOA playback on macOS uses CAF PCM, APAC MPEG-4, and APAC CAF. WAV HOA3 w
 | `9.1.4` | 14 | yes | yes | - |
 | `7.1.4` | 12 | yes | yes | yes |
 | `9.1.6` | 16 | yes | yes | yes |
+| `8.1.4.4` | 17 | yes | yes | - |
 | `22.2` | 24 | yes | yes | yes |
 | `hoa3` | 16 | - | - | - |
+
+Use `--output-layout 8.1.4.4` for a 17-channel static bed with EAR, SAF VBAP or Triple Balance. Its first twelve slots follow internal 7.1.4 order, followed by bottom front L/R, bottom back L/R and back centre. Windows system-spatial playback uses 17 static and zero dynamic objects. WAV carries ADM DirectSpeakers metadata. PCM CAF uses explicit channel descriptions. See the [layout and delivery details](../architecture/WINDOWS_STATIC_BED.md).
 
 EAR and SAF VBAP share the same project layout registry; `9.1.4` / `9.1.6` are implemented for the EAR backend as project-defined custom layouts.
 
@@ -170,7 +173,7 @@ The [7.1.4 example](../../examples/speaker-geometry-7.1.4.json) moves only the t
 
 In the desktop batch renderer, use **+** beside **Speaker Geometry** to select the JSON. The dropdown also lets you switch back to a preset. Channel count, labels, order and LFE routing stay unchanged. The file specifies direction only and applies no distance, delay or level compensation. The Apple, binaural and HOA renderers and system-spatial monitoring do not accept custom geometry.
 
-Triple Balance also accepts `--speaker-geometry apple` or a measured profile. Its Standard mode supports 7.1.4, 9.1.6 and experimental 22.2. D mode supports 48 kHz offline rendering to 9.1.6 and experimental 22.2. Geometry changes the room position used to pan an object. The fixed 7.1.2 bed and LFE routes stay unchanged. Installations that collapse or fold neighbouring sectors are rejected.
+Triple Balance accepts the Apple preset for 7.1.4, 9.1.6 and 22.2. For 8.1.4.4 use the standard geometry, a Windows preset or a measured profile. Its Standard mode supports 7.1.4, 9.1.6, 8.1.4.4 and experimental 22.2. D mode supports 48 kHz offline rendering to 9.1.6, 8.1.4.4 and experimental 22.2. Geometry changes the room position used to pan an object. The fixed 7.1.2 bed and LFE routes stay unchanged. Installations that collapse or fold neighbouring sectors are rejected.
 
 DirectSpeakers routing is selectable with `--direct-speakers-routing auto|label|position|matrix`. The default `auto`
 resolves to `label` for SAF and Apple loudspeaker output:
@@ -226,7 +229,7 @@ Common differences:
 | Option | Description | Default |
 |---|---|---|
 | `--renderer auto\|ear\|saf\|triple-balance\|hoa\|saf-binaural\|apple` | Select the render backend | `auto` |
-| `--input-layout auto\|5.1\|5.1.2\|7.1\|5.1.4\|7.1.4\|9.1.4\|9.1.6\|22.2` | Ordinary WAVE input layout; `auto` prefers ADM, then a recognised channel mask | `auto` |
+| `--input-layout auto\|5.1\|5.1.2\|7.1\|5.1.4\|7.1.4\|9.1.4\|9.1.6\|22.2\|8.1.4.4` | Ordinary WAVE input layout; `auto` prefers ADM, then a recognised channel mask | `auto` |
 | `--input-channels <csv>` | Custom ordinary-input labels in exact file-channel order; choose this or an explicit `--input-layout` | Off |
 | `--output-layout <layout>` | Output semantic/layout: `binaural`, a multichannel layout, or `hoa3` | `binaural` |
 | `--speaker-geometry-file <json>` | Measured directions for the selected EAR / SAF / Triple Balance speaker layout | none |

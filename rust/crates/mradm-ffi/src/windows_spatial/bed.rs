@@ -6,13 +6,15 @@ use mradm_render::routing::LFE_SPLIT_POWER_GAIN;
 use mradm_scene::layouts::{self, Geometry};
 use std::mem::MaybeUninit;
 use windows::Win32::Media::Audio::{
-    AudioObjectType, AudioObjectType_BackLeft as BL, AudioObjectType_BackRight as BR,
-    AudioObjectType_Dynamic as DYNAMIC, AudioObjectType_FrontCenter as FC,
-    AudioObjectType_FrontLeft as FL, AudioObjectType_FrontRight as FR,
-    AudioObjectType_LowFrequency as LFE, AudioObjectType_None, AudioObjectType_SideLeft as SL,
-    AudioObjectType_SideRight as SR, AudioObjectType_TopBackLeft as TBL,
-    AudioObjectType_TopBackRight as TBR, AudioObjectType_TopFrontLeft as TFL,
-    AudioObjectType_TopFrontRight as TFR,
+    AudioObjectType, AudioObjectType_BackCenter as BC, AudioObjectType_BackLeft as BL,
+    AudioObjectType_BackRight as BR, AudioObjectType_BottomBackLeft as BBL,
+    AudioObjectType_BottomBackRight as BBR, AudioObjectType_BottomFrontLeft as BFL,
+    AudioObjectType_BottomFrontRight as BFR, AudioObjectType_Dynamic as DYNAMIC,
+    AudioObjectType_FrontCenter as FC, AudioObjectType_FrontLeft as FL,
+    AudioObjectType_FrontRight as FR, AudioObjectType_LowFrequency as LFE, AudioObjectType_None,
+    AudioObjectType_SideLeft as SL, AudioObjectType_SideRight as SR,
+    AudioObjectType_TopBackLeft as TBL, AudioObjectType_TopBackRight as TBR,
+    AudioObjectType_TopFrontLeft as TFL, AudioObjectType_TopFrontRight as TFR,
 };
 
 struct Layout {
@@ -33,6 +35,7 @@ const LAYOUTS: &[Layout] = &[
         DYNAMIC, DYNAMIC, FC, LFE, BL, BR, FL, FR, DYNAMIC, LFE, SL, SR,
         TFL, TFR, DYNAMIC, DYNAMIC, TBL, TBR, DYNAMIC, DYNAMIC, DYNAMIC, DYNAMIC, DYNAMIC, DYNAMIC,
     ] },
+    Layout { id: "8.1.4.4", name: "8.1.4.4", channels: &[FL, FR, FC, LFE, SL, SR, BL, BR, TFL, TFR, TBL, TBR, BFL, BFR, BBL, BBR, BC] },
 ];
 
 pub(crate) fn layouts() -> Vec<SpatialLayout> {

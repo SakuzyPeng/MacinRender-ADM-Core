@@ -10,11 +10,12 @@ use std::{
 
 /// Apple AudioChannelLayoutTag values, `(tag << 16) | channels`; public integers, no AudioToolbox.
 /// BS.2051 calls the 22.2 LFE slots LFE1/LFE2 where CICP_13 says LFE2/LFE3: same slots.
-const TAGS: [(&str, u32, u32); 10] = [
+const TAGS: [(&str, u32, u32); 11] = [
     ("0+2+0", (101 << 16) | 2, 2),    // MPEG_2_0 / CICP_2 (L R)
     ("binaural", (106 << 16) | 2, 2), // Binaural
     ("0+5+0", (121 << 16) | 6, 6),    // MPEG_5_1_A / CICP_6 (L R C LFE Ls Rs)
     ("wav71", (189 << 16) | 8, 8),    // WAVE_7_1 (L R C LFE Rls Rrs Ls Rs)
+    ("8.1.4.4", 0, 17),               // UseChannelDescriptions, see bed_8144_descriptions.
     ("hoa3", (190 << 16) | 16, 16),   // HOA_ACN_SN3D | 16 (ACN 0..15)
     ("2+5+0", (194 << 16) | 8, 8),    // Atmos_5_1_2
     ("4+5+0", (195 << 16) | 10, 10),  // Atmos_5_1_4
@@ -24,6 +25,30 @@ const TAGS: [(&str, u32, u32); 10] = [
 ];
 /// File offset of the data chunk's i64 size: caff 8 + desc 44 + chan 24 + "data" 4.
 const DATA_SIZE_OFFSET: u64 = 80;
+
+// Ordered AudioChannelDescription records. CoreAudio has no bottom-rear labels;
+// use spherical directions (+right, +up) for those two slots.
+fn bed_8144_descriptions() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(17 * 20);
+    for (i, label) in [
+        1u32, 2, 3, 4, 5, 6, 33, 34, 13, 15, 52, 54, 57, 58, 100, 100, 9,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (flags, coords) = if label == 100 {
+            (2u32, [if i == 14 { -135f32 } else { 135. }, -30., 1.])
+        } else {
+            (0, [0.; 3])
+        };
+        bytes.extend(label.to_be_bytes());
+        bytes.extend(flags.to_be_bytes());
+        for c in coords {
+            bytes.extend(c.to_be_bytes());
+        }
+    }
+    bytes
+}
 
 /// The layout tag for `layout`, checked against the channel count.
 pub fn layout_tag(layout: &[u8], channels: u32) -> Result<u32> {
@@ -45,7 +70,7 @@ pub fn layout_tag(layout: &[u8], channels: u32) -> Result<u32> {
 /// The layout id for a channel layout tag, if it is one of ours and matches the channel count.
 pub fn tag_layout(tag: u32, channels: u32) -> Option<&'static str> {
     TAGS.iter()
-        .find(|(_, t, c)| *t == tag && *c == channels)
+        .find(|(_, t, c)| tag != 0 && *t == tag && *c == channels)
         .map(|(id, ..)| *id)
 }
 
@@ -54,6 +79,7 @@ pub struct Writer<W> {
     sink: W,
     channels: usize,
     pcm_bytes: u64,
+    size_offset: u64,
     scratch: Vec<u8>,
     failed: bool,
 }
@@ -85,12 +111,19 @@ impl<W: Write + Seek> Writer<W> {
             head.extend_from_slice(&u32::to_be_bytes(word));
         }
         head.extend_from_slice(b"chan");
-        head.extend_from_slice(&12i64.to_be_bytes());
-        for word in [tag, 0, 0] {
-            // tag, unused bitmap, no channel descriptions
+        let descriptions = if tag == 0 {
+            bed_8144_descriptions()
+        } else {
+            Vec::new()
+        };
+        head.extend_from_slice(&(12 + descriptions.len() as i64).to_be_bytes());
+        for word in [tag, 0, (descriptions.len() / 20) as u32] {
+            // Layout tag, unused bitmap, number of channel descriptions.
             head.extend_from_slice(&u32::to_be_bytes(word));
         }
+        head.extend_from_slice(&descriptions);
         head.extend_from_slice(b"data");
+        let size_offset = head.len() as u64;
         head.extend_from_slice(&(-1i64).to_be_bytes()); // unknown until finish
         head.extend_from_slice(&0u32.to_be_bytes()); // edit count
         sink.write_all(&head)?;
@@ -98,6 +131,7 @@ impl<W: Write + Seek> Writer<W> {
             sink,
             channels: channels as usize,
             pcm_bytes: 0,
+            size_offset,
             scratch: Vec::new(),
             failed: false,
         })
@@ -131,7 +165,7 @@ impl<W: Write + Seek> Writer<W> {
         if self.failed {
             return Err(Error::io("不能完成已失败的 CAF writer"));
         }
-        self.sink.seek(SeekFrom::Start(DATA_SIZE_OFFSET))?;
+        self.sink.seek(SeekFrom::Start(self.size_offset))?;
         self.sink
             .write_all(&(4 + self.pcm_bytes as i64).to_be_bytes())?;
         self.sink.flush()?;
@@ -149,6 +183,7 @@ pub struct Reader<R> {
     frames_read: u64,
     bytes: Vec<u8>,
     tag: Option<u32>,
+    bed_8144: bool,
 }
 impl Reader<BufReader<File>> {
     pub fn open(path: &Path) -> Result<Self> {
@@ -188,6 +223,7 @@ impl<R: Read + Seek> Reader<R> {
         let mut data_start: Option<u64> = None;
         let mut data_bytes = 0u64;
         let mut tag = None;
+        let mut bed_8144 = false;
         while let Some(kind) = exact::<_, 4>(&mut source)? {
             let size = i64::from_be_bytes(
                 exact::<_, 8>(&mut source)?
@@ -239,9 +275,16 @@ impl<R: Read + Seek> Reader<R> {
                     }
                 }
                 b"chan" if size >= 0 => {
-                    // The tag only; the position then follows the generic skip from the payload.
+                    bed_8144 = false;
                     if let Some(word) = exact::<_, 4>(&mut source)? {
                         tag = Some(u32::from_be_bytes(word));
+                        if tag == Some(0) && size == 12 + 17 * 20 {
+                            let desc = exact::<_, { 8 + 17 * 20 }>(&mut source)?
+                                .ok_or_else(|| Error::io("truncated CAF channel descriptions"))?;
+                            bed_8144 = desc[..4] == [0; 4]
+                                && desc[4..8] == 17u32.to_be_bytes()
+                                && desc[8..] == bed_8144_descriptions();
+                        }
                     }
                     let _ = source.seek(SeekFrom::Start(payload));
                     skip(&mut source)?;
@@ -263,6 +306,7 @@ impl<R: Read + Seek> Reader<R> {
             frames_read: 0,
             bytes: Vec::new(),
             tag,
+            bed_8144,
         })
     }
     pub fn channels(&self) -> u32 {
@@ -277,6 +321,13 @@ impl<R: Read + Seek> Reader<R> {
     /// The last `chan` chunk's channel layout tag.
     pub fn layout_tag(&self) -> Option<u32> {
         self.tag
+    }
+    pub fn known_layout(&self) -> Option<&'static str> {
+        if self.bed_8144 && self.channels == 17 {
+            Some("8.1.4.4")
+        } else {
+            self.tag.and_then(|tag| tag_layout(tag, self.channels))
+        }
     }
     /// Reads up to `out.len() / channels` frames; fewer only at the end of the file.
     pub fn read(&mut self, out: &mut [f32]) -> Result<u64> {
@@ -333,4 +384,48 @@ pub fn append_info(path: &Path, encoder: &[u8], date: &[u8], comments: &[u8]) ->
     file.write_all(&chunk)?;
     file.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod static_bed_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn descriptions_roundtrip_without_mistaking_another_17_channel_caf_for_8144() {
+        let mut w = Writer::new(Cursor::new(Vec::new()), 17, 48000, b"8.1.4.4").unwrap();
+        let frame = std::array::from_fn::<_, 17, _>(|i| i as f32 / 32.);
+        w.write_frames(&frame).unwrap();
+        let mut bytes = w.finish().unwrap().into_inner();
+        let mut r = Reader::new(Cursor::new(&bytes)).unwrap();
+        assert_eq!(r.frame_count(), 1);
+        assert_eq!(r.known_layout(), Some("8.1.4.4"));
+        let mut pcm = [0.; 17];
+        assert_eq!(r.read(&mut pcm).unwrap(), 1);
+        assert_eq!(pcm, frame);
+        let chan = bytes.windows(4).position(|b| b == b"chan").unwrap();
+        let desc = chan + 12 + 12;
+        for (i, label) in [
+            1u32, 2, 3, 4, 5, 6, 33, 34, 13, 15, 52, 54, 57, 58, 100, 100, 9,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(bytes[desc + i * 20..desc + i * 20 + 4], label.to_be_bytes());
+        }
+        assert_eq!(
+            bytes[desc + 14 * 20 + 8..desc + 14 * 20 + 12],
+            (-135f32).to_be_bytes()
+        );
+        assert_eq!(
+            bytes[desc + 15 * 20 + 8..desc + 15 * 20 + 12],
+            135f32.to_be_bytes()
+        );
+        bytes[desc..desc + 4].copy_from_slice(&2u32.to_be_bytes());
+        assert_eq!(
+            Reader::new(Cursor::new(bytes)).unwrap().known_layout(),
+            None
+        );
+        assert_eq!(tag_layout(0, 17), None);
+    }
 }

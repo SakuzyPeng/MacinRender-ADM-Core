@@ -127,21 +127,56 @@ fn golden(name: &str) -> String {
     text.strip_suffix('\n').unwrap_or(&text).to_owned()
 }
 
+/// Remove only the additive 8.1.4.4 records when comparing to the pre-layout C++ oracle.
+fn before_static_bed(json: String) -> String {
+    fn visit(v: &mut Value) {
+        match v {
+            Value::Object(map) => map.values_mut().for_each(visit),
+            Value::Array(rows) => {
+                rows.retain(|r| {
+                    let key =
+                        |k: &str| r.as_object().and_then(|m| m.get(k)).and_then(Value::as_str);
+                    r.as_str() != Some("8.1.4.4")
+                        && key("id") != Some("8.1.4.4")
+                        && key("layout") != Some("8.1.4.4")
+                        && !matches!(key("speaker_label"), Some("B+135" | "B-135"))
+                });
+                rows.iter_mut().for_each(visit);
+            }
+            _ => (),
+        }
+    }
+    let mut doc = mradm_json::parse(json.as_bytes()).unwrap();
+    assert_eq!(
+        mradm_json::dump(&doc, Some(2)),
+        json,
+        "discovery document formatting"
+    );
+    visit(&mut doc);
+    mradm_json::dump(&doc, Some(2))
+}
+
 #[test]
 fn discovery_documents_match_the_cpp_engine() {
     let platform = linux();
     assert_eq!(
-        tables::capabilities_json(&platform),
+        before_static_bed(tables::capabilities_json(&platform)),
         golden("capabilities.json")
     );
-    assert_eq!(tables::layouts_json(&platform), golden("layouts.json"));
+    assert_eq!(
+        before_static_bed(tables::layouts_json(&platform)),
+        golden("layouts.json")
+    );
     assert_eq!(
         tables::output_formats_json(&platform),
         golden("output-formats.json")
     );
-    assert_eq!(tables::input_layouts_json(), golden("input-layouts.json"));
     assert_eq!(
-        tables::support_matrix_json(&platform),
+        before_static_bed(tables::input_layouts_json()),
+        golden("input-layouts.json")
+    );
+    assert_eq!(
+        before_static_bed(tables::support_matrix_json(&platform)),
         golden("support-matrix.json")
     );
 }

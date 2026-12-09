@@ -224,6 +224,15 @@ fn level(l: Level) -> &'static str {
 // The old diagnostic also listed fixed geometry, which is now selectable.
 fn legacy_diagnostic(message: &str) -> &str {
     match message {
+        "room bed requires verified labels and a supported Triple Balance output layout" => {
+            "room bed requires verified labels and 7.1.4/9.1.6/22.2 output"
+        }
+        "Triple Balance D mode requires 48 kHz and 9.1.6, 8.1.4.4 or 22.2 output" => {
+            "Triple Balance D mode requires 48 kHz and 9.1.6 or 22.2 output"
+        }
+        "room renderer supports 7.1.4/9.1.6/8.1.4.4 and experimental 22.2" => {
+            "room renderer supports 7.1.4/9.1.6 and experimental 22.2"
+        }
         "triple-balance requires ADM input, no MDAP/extra smoothing or HOA" => {
             "triple-balance requires ADM input, fixed room geometry, no MDAP/extra smoothing or HOA"
         }
@@ -242,10 +251,12 @@ fn legacy_level_report(mut report: Value) -> Value {
     let Value::Object(doc) = &mut report else {
         panic!("report object")
     };
-    if let Some(Value::Object(e)) = doc.get_mut("error")
-        && let Some(message) = e.get("message").and_then(Value::as_str)
-    {
-        e.insert("message".into(), legacy_diagnostic(message).into());
+    for (entry, field) in [("error", "message"), ("rejection", "reason")] {
+        if let Some(Value::Object(e)) = doc.get_mut(entry)
+            && let Some(message) = e.get(field).and_then(Value::as_str)
+        {
+            e.insert(field.into(), legacy_diagnostic(message).into());
+        }
     }
     for kind in ["objects", "beds"] {
         let Some(Value::Array(objects)) = doc.get_mut(kind) else {

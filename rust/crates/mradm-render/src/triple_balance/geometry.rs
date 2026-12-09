@@ -31,16 +31,20 @@ fn room_nodes(layout: Layout) -> impl Iterator<Item = (usize, Position)> {
     let slots: &[usize] = match layout {
         Layout::Seven => &[6, 7, 2, 3, 10, 11, 4, 5, 12, 13, 16, 17],
         Layout::Nine => &[6, 7, 2, 3, 10, 11, 4, 5, 0, 1, 12, 13, 18, 19, 16, 17],
-        Layout::Room222 => &[],
+        Layout::Room222 | Layout::Bed8144 => &[],
     };
-    panner::NODES.iter().filter_map(move |n| {
-        let slot = if layout == Layout::Room222 {
-            n.channel
-        } else {
-            slots.iter().position(|&c| c == n.channel)?
-        };
-        Some((slot, n.position))
-    })
+    layout
+        .layered_room()
+        .map_or(panner::NODES.as_slice(), |room| room.nodes)
+        .iter()
+        .filter_map(move |n| {
+            let slot = if layout.has_floor() {
+                n.channel
+            } else {
+                slots.iter().position(|&c| c == n.channel)?
+            };
+            Some((slot, n.position))
+        })
 }
 
 fn ray(azimuth: f32, elevation: f32) -> Vec3 {
@@ -100,6 +104,7 @@ impl RoomMap {
             Layout::Seven => "4+7+0",
             Layout::Nine => "9.1.6",
             Layout::Room222 => "9+10+3",
+            Layout::Bed8144 => "8.1.4.4",
         };
         let reference =
             layouts::find(key, &Geometry::Standard).expect("registered Triple Balance layout");
@@ -197,7 +202,7 @@ impl RoomMap {
         }
         Ok(Self {
             sectors,
-            lower_layer: layout == Layout::Room222,
+            lower_layer: layout.has_floor(),
         })
     }
 
@@ -284,11 +289,7 @@ mod tests {
                 let got = map.position(Position {
                     x,
                     y,
-                    z: if layout == Layout::Room222 {
-                        z
-                    } else {
-                        z.max(0.)
-                    },
+                    z: if layout.has_floor() { z } else { z.max(0.) },
                 });
                 assert!(
                     (got.x - anchor.x)

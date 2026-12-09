@@ -28,7 +28,10 @@ fn public_layouts_match_the_object_routing_plans() {
         );
         let bed = Bed::new(id, channels, Geometry::Standard).unwrap();
         assert_eq!(bed.dynamic, dynamic);
-        assert_eq!(bed.mask.0.count_ones(), channels.min(12));
+        assert_eq!(
+            bed.mask.0.count_ones(),
+            if channels == 17 { 17 } else { channels.min(12) }
+        );
         assert_eq!(
             bed.routes.len() as u32,
             if channels == 24 { 23 } else { channels }
@@ -37,6 +40,12 @@ fn public_layouts_match_the_object_routing_plans() {
             bed.routes.iter().filter(|r| r.position.is_some()).count() as u32,
             dynamic
         );
+    }
+    let bed = Bed::new("8.1.4.4", 17, Geometry::Standard).unwrap();
+    assert_eq!(bed.mask.0, 0x3fffe);
+    for (slot, route) in bed.routes.iter().enumerate() {
+        assert_eq!(route.kind.0, 1 << (slot + 1));
+        assert_eq!(route.position, None);
     }
     let bed = Bed::new("4+7+0", 12, Geometry::Standard).unwrap();
     assert_eq!(

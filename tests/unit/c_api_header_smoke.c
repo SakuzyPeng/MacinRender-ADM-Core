@@ -6,7 +6,7 @@
 #error "unexpected C ABI major version"
 #endif
 
-#if ADM_API_VERSION_MINOR != 56
+#if ADM_API_VERSION_MINOR != 57
 #error "unexpected C ABI minor version"
 #endif
 

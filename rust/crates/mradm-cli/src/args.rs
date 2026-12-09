@@ -219,9 +219,9 @@ fn render() -> Sub {
         opt(
             "--input-layout",
             Member(&[
-                "auto", "5.1", "5.1.2", "7.1", "5.1.4", "7.1.4", "9.1.4", "9.1.6", "22.2",
+                "auto", "5.1", "5.1.2", "7.1", "5.1.4", "7.1.4", "9.1.4", "9.1.6", "22.2", "8.1.4.4",
             ]),
-            "Ordinary input layout: auto, 5.1, 5.1.2, 7.1, 5.1.4, 7.1.4, 9.1.4, 9.1.6, 22.2",
+            "Ordinary input layout: auto, 5.1, 5.1.2, 7.1, 5.1.4, 7.1.4, 9.1.4, 9.1.6, 22.2, 8.1.4.4",
         )
         .excludes("--input-channels"),
         opt(
@@ -391,7 +391,7 @@ fn render() -> Sub {
         opt(
             "--triple-balance-mode",
             Member(&["standard", "d"]),
-            "Triple Balance mode: standard, or d (coherent size; offline 48 kHz / 9.1.6)",
+            "Triple Balance mode: standard, or d (coherent size; offline 48 kHz / 9.1.6, 8.1.4.4 or 22.2)",
         ),
         opt(
             "--binaural-spread-mode",

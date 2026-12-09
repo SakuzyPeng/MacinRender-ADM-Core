@@ -119,7 +119,7 @@ internal static class SelfTest
         OutputModel.Initialize(matrix);
         if (!OutputModel.BackendById.TryGetValue("triple-balance", out var tripleBalance) ||
             tripleBalance.Renderer != AdmRenderer.TripleBalance || tripleBalance.Name != "Triple Balance" ||
-            !tripleBalance.LayoutIds.OrderBy(id => id).SequenceEqual(new[] { "22.2", "7.1.4", "9.1.6" }))
+            !tripleBalance.LayoutIds.OrderBy(id => id).SequenceEqual(new[] { "22.2", "7.1.4", "8.1.4.4", "9.1.6" }))
         {
             Console.Error.WriteLine("[失败] Triple Balance 后端选择或布局映射错误");
             return 1;
@@ -142,7 +142,7 @@ internal static class SelfTest
         OutputModel.InitializeCapabilities(capabilities);
         var dMode = OutputModel.TripleBalanceModes.FirstOrDefault(m => m.Mode == AdmTripleBalanceMode.D);
         if (dMode is null || dMode.Id != "d" || dMode.Name != "D mode" ||
-            !dMode.LayoutIds.SequenceEqual(new[] { "9.1.6", "9+10+3" }) ||
+            !dMode.LayoutIds.SequenceEqual(new[] { "9.1.6", "9+10+3", "8.1.4.4" }) ||
             !dMode.SampleRates.SequenceEqual(new[] { 48000 }))
         {
             Console.Error.WriteLine("[失败] Triple Balance D mode 能力未正确传入界面");
@@ -161,7 +161,7 @@ internal static class SelfTest
 
         var tripleMonitorLayouts = OutputModel.SystemSpatialLayoutsFor(AdmRenderer.TripleBalance)
             .Select(layout => layout.Id).OrderBy(id => id).ToArray();
-        var expectedTripleLayouts = new[] { "7.1.4", "9.1.6", "22.2" }
+        var expectedTripleLayouts = new[] { "7.1.4", "9.1.6", "22.2", "8.1.4.4" }
             .Intersect(OutputModel.SystemSpatialLayouts).OrderBy(id => id).ToArray();
         if (!tripleMonitorLayouts.SequenceEqual(expectedTripleLayouts))
         {

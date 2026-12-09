@@ -148,7 +148,7 @@ type LayoutInfo = (
     &'static str,
 );
 
-const LAYOUT_INFOS: [LayoutInfo; 33] = [
+const LAYOUT_INFOS: [LayoutInfo; 35] = [
     (
         "wav",
         "binaural",
@@ -213,6 +213,22 @@ const LAYOUT_INFOS: [LayoutInfo; 33] = [
         "L R C LFE Ls Rs Rls Rrs Lw Rw Vhl Vhr Ltm Rtm Ltr Rtr",
         "No WAVE mask can express the exact geometry. Triple Balance writes WAVEFORMATEXTENSIBLE with mask 0, \
          in the same channel order, without ADM; use CAF for explicit 9.1.6 layout metadata.",
+    ),
+    (
+        "wav",
+        "8.1.4.4",
+        17,
+        "PCM BW64 / float RF64 + ADM DirectSpeakers AXML/CHNA",
+        "L R C LFE Ls Rs Lrs Rrs Tfl Tfr Tbl Tbr Bfl Bfr Bbl Bbr Bc",
+        "Windows static bed order. No WAVE mask describes the four bottom channels.",
+    ),
+    (
+        "caf",
+        "8.1.4.4",
+        17,
+        "CoreAudio explicit channel descriptions",
+        "L R C LFE Ls Rs Lrs Rrs Tfl Tfr Tbl Tbr Bfl Bfr Bbl Bbr Bc",
+        "Bottom rear speakers use spherical coordinates.",
     ),
     (
         "wav",
@@ -839,7 +855,7 @@ const TARGETS: [Target; 8] = [
 fn display_layout_has_height(layout: &str) -> bool {
     matches!(
         layout,
-        "5.1.2" | "5.1.4" | "7.1.4" | "9.1.4" | "9.1.6" | "22.2" | "hoa3"
+        "5.1.2" | "5.1.4" | "7.1.4" | "9.1.4" | "9.1.6" | "22.2" | "8.1.4.4" | "hoa3"
     )
 }
 

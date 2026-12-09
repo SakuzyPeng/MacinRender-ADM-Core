@@ -23,13 +23,13 @@ pub fn gains(layout: Layout, index: usize, split_lfe: bool, out: &mut [f32]) -> 
         }
         Layout::Room222 => out[ROOM_222_DESTINATIONS[index]] = 1.,
         // 7.1.4 has no side tops: each top source feeds front and rear tops equally.
-        Layout::Seven if index >= 8 => {
+        Layout::Seven | Layout::Bed8144 if index >= 8 => {
             let equal_power = 0.5f32.sqrt();
             out[index] = equal_power;
             out[index + 2] = equal_power;
         }
         Layout::Nine if index >= 8 => out[index + 4] = 1.,
-        Layout::Seven | Layout::Nine => out[index] = 1.,
+        Layout::Seven | Layout::Nine | Layout::Bed8144 => out[index] = 1.,
     }
     Ok(())
 }

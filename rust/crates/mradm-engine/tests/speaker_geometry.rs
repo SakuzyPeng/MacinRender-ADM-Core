@@ -272,6 +272,7 @@ fn windows_presets_keep_unmeasured_channels_nominal_and_report_them() {
             ("5.1.2", &[]),
             ("5.1.4", &[]),
             ("7.1", &[]),
+            ("8.1.4.4", &[]),
             ("9.1.4", &["M+070", "M-070"]),
             ("9.1.6", &["M+070", "M-070", "U+110", "U-110"]),
             (
@@ -298,7 +299,9 @@ fn windows_presets_keep_unmeasured_channels_nominal_and_report_them() {
                 }
             }
             for backend in [Selection::Ear, Selection::Saf, Selection::TripleBalance] {
-                if backend == Selection::TripleBalance && !matches!(id, "9.1.6" | "22.2") {
+                if backend == Selection::TripleBalance
+                    && !matches!(id, "9.1.6" | "22.2" | "8.1.4.4")
+                {
                     continue;
                 }
                 let mut r = request(&input, &dir.file("out.wav"), backend, id);

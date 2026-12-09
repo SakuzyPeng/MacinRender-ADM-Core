@@ -16,6 +16,8 @@ C++ 使用 `RendererSelection::triple_balance` 或 `create_triple_balance_render
 C ABI v1.43 使用 `ADM_RENDERER_TRIPLE_BALANCE = 7`。
 GUI 批量渲染通过相同的能力查询和枚举显示 Triple Balance。`auto` 的原有选择策略不变。
 
+[8.1.4.4 三层布局](WINDOWS_STATIC_BED.md)在 Standard 和 D 模式中都包含独立的四个底部声道和后中声道。
+
 ## 扬声器几何
 
 `standard` 保留参考房间和既有 PCM。选 `apple` 使用项目内置的 CoreAudio 方位角和仰角，在 macOS、Windows 上均可使用。另可选择四套 [Windows 方向预设](WINDOWS_SPEAKER_GEOMETRY.md)，包括 9.1.6 和 22.2 的已测声道。实测布局复用与 EAR、SAF 相同的 [JSON 模板与文件选项](../guides/CLI_USAGE.md)。桌面端批渲染可同时选择 Triple Balance 模式和扬声器几何。
@@ -44,7 +46,7 @@ D mode 提供相干的对象尺寸分配：固定房间几何、尺寸核积分�
   --renderer triple-balance --triple-balance-mode d --output-layout 22.2 --lfe-routing split-power
 ```
 
-支持范围为 **48 kHz、9.1.6 和实验性 22.2 离线渲染**，沿用独立绑定的 Cartesian 等尺寸对象和标准单个
+支持范围为 **48 kHz、9.1.6、8.1.4.4 和实验性 22.2 离线渲染**，沿用独立绑定的 Cartesian 等尺寸对象和标准单个
 7.1.2 bed 输入限制。`spread=none` 忽略尺寸，仍保留 D mode 的时间规则。7.1.4、实时监听和
 Scene 流尚未提供 D mode；不支持的组合明确返回错误。标准模式的布局和实时功能不变。
 
@@ -69,7 +71,7 @@ C ABI v1.45 新增 `adm_render_options_set_triple_balance_mode`，既有结构�
 
 ## 支持范围
 
-- 输出 7.1.4、9.1.6，以及项目自有的实验性 22.2 扩展。
+- 输出 7.1.4、9.1.6、8.1.4.4，以及项目自有的实验性 22.2 扩展。
 - ADM Cartesian Objects；标准单个 7.1.2 DirectSpeakers bed 采用固定参考路由。
 - 文件元数据允许同一 512 帧控制块内多次更新；时间非递减，同采样点按文件顺序处理。
   每块消费其中全部事件，以最后一条的位置／尺寸作为本块控制目标；首块也采用此规则。
@@ -143,7 +145,7 @@ R3 G 起它是 `mradm-ffi` 的 Rust example（`cmake --build <build> --target mr
 ## Scene 流（C ABI v1.44）
 
 `adm_create_scene_stream` 和 `adm_scene_stream_switch_backend` 现在接受
-`ADM_RENDERER_TRIPLE_BALANCE`。输出布局为 `7.1.4`（`4+7+0`）、`9.1.6`、
+`ADM_RENDERER_TRIPLE_BALANCE`。输出布局为 `7.1.4`（`4+7+0`）、`9.1.6`、`8.1.4.4`、
 `22.2`（`9+10+3`），PCM 顺序与对应 renderer 的内部布局一致。既有 `adm_scene_output_*`
 可绑定 null 或平台支持的系统空间音频设备；设备支持范围仍由平台决定。
 
@@ -158,9 +160,9 @@ ramp。多次更新可以位于同一控制块甚至同一采样点，按提交�
 连续 512 个低于既有阈值的输入采样触发静音退出，最后 32 个采样淡出。尺寸归零后重置
 尺寸滤波历史；纯点源不引入尺寸滤波。generation/epoch 重建清空历史，EOS 截在媒体终点。
 
-- 非零尺寸、bed、22.2 要求 48 kHz 输入；7.1.4/9.1.6 纯点源可使用 Scene 的 8–192 kHz
+- 非零尺寸、bed、22.2 要求 48 kHz 输入；7.1.4/9.1.6/8.1.4.4 纯点源可使用 Scene 的 8–192 kHz
   输入范围。输出采样率由既有 Scene 重采样路径处理。
-- 7.1.4/9.1.6 坐标 X/Y 为 [-1,1]、Z 为 [0,1]；22.2 的 Z 为 [-1,1]。
+- 7.1.4/9.1.6 坐标 X/Y 为 [-1,1]、Z 为 [0,1]；8.1.4.4 和 22.2 的 Z 为 [-1,1]。
   尺寸要求三轴相等且在 [0,1]。沿用当前尺寸语义：diffuse 只允许 0，或非零尺寸上的 1；
   它不作为独立的干湿混合旋钮。`spread=none` 显式忽略尺寸与 diffuse 并记录诊断。
 - bed 必须包含一组完整的十个标准 7.1.2 通道。RC、BS.2051 和现有 DAW 别名经公共

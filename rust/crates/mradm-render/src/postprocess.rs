@@ -266,8 +266,7 @@ impl Source {
     fn layout(&self, fallback: &[u8]) -> Vec<u8> {
         match self {
             Source::Caf(r) => r
-                .layout_tag()
-                .and_then(|tag| caf::tag_layout(tag, r.channels()))
+                .known_layout()
                 .map_or(fallback.to_vec(), |id| id.as_bytes().to_vec()),
             Source::Wav(_) => fallback.to_vec(),
         }
@@ -530,6 +529,7 @@ pub fn layout_for(raw: &str, profile: Profile) -> std::result::Result<Layout, St
         },
         "binaural" => with_adm(adm(5, "Binaural", &[])?),
         "4+5+4" | "9.1.4" => with_adm(direct_speakers("4+5+4")?),
+        "8.1.4.4" => with_adm(direct_speakers("8.1.4.4")?),
         "9.1.6" => with_adm(direct_speakers("9.1.6")?),
         "9+10+3" | "22.2" => with_adm(direct_speakers("9+10+3")?),
         "hoa3" => with_adm(adm(4, "HOA3 ACN SN3D", &[])?),

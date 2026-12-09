@@ -171,13 +171,13 @@
  * v1.44：Scene stream 支持 Triple Balance，采样精确更新；既有 enum/POD/函数布局不变。
  * v1.45：新增 Triple Balance 模式 setter；D mode 为 48 kHz / 9.1.6、22.2 离线相干尺寸模式。
  * v1.50 新增：左右独立 HpTF 文件/内存配置与双耳状态；共同 auto_trim、完整快照和单一 revision。
- * v1.54 支持实测几何，v1.55 扩展至 Triple Balance，v1.56 增加四套 Windows 几何预设。见 CLI_USAGE.md。
+ * v1.54–1.56 支持实测和 Windows 几何预设。v1.57 增加 8.1.4.4 输入和渲染布局。见 CLI_USAGE.md。
  */
 
 /* ── Version macros ──────────────────────────────────────────────────────── */
 
 #define ADM_API_VERSION_MAJOR 1
-#define ADM_API_VERSION_MINOR 56
+#define ADM_API_VERSION_MINOR 57
 #define ADM_API_VERSION_PATCH 0
 #define ADM_API_VERSION ((ADM_API_VERSION_MAJOR * 10000) + (ADM_API_VERSION_MINOR * 100) + ADM_API_VERSION_PATCH)
 

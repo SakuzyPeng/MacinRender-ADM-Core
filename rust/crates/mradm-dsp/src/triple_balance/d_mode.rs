@@ -1,6 +1,6 @@
 //! D mode: coherent room-size distribution and independent metadata/output clocks.
-//! Offline 48 kHz native-order 9.1.6 and the project's three-layer 22.2 extension.
-mod room_222;
+//! Offline 48 kHz native-order 9.1.6 and the three-layer 22.2 / 8.1.4.4 rooms.
+mod layered;
 use super::{Event, Layout, Position, count, invalid, panner, session::TbRowInput};
 use crate::{Error, Result};
 use std::sync::{Arc, OnceLock};
@@ -191,7 +191,7 @@ fn extent(axis: usize, p: f32, r: f32) -> Spatial {
 }
 
 fn validate(position: Position, size: f32, layout: Layout) -> Result<()> {
-    let minimum_z = if layout == Layout::Room222 { -1. } else { 0. };
+    let minimum_z = if layout.has_floor() { -1. } else { 0. };
     if ![position.x, position.y, position.z, size]
         .iter()
         .all(|x| x.is_finite())
@@ -310,15 +310,15 @@ pub fn gains(position: Position, size: f32) -> Result<[f32; CHANNELS]> {
 
 fn internal_position(position: Position, layout: Layout) -> Position {
     let mut result = position.internal();
-    if layout == Layout::Room222 {
+    if layout.has_floor() {
         result.z = (position.z + 1.) * 0.5;
     }
     result
 }
 
 fn layout_gains(position: Position, size: f32, layout: Layout) -> Gains {
-    if layout == Layout::Room222 {
-        room_222::gains(position, size)
+    if layout.has_floor() {
+        layered::gains(position, size, layout)
     } else {
         let mut result = [0.; 24];
         result[..CHANNELS].copy_from_slice(&internal_gains(position, size));
@@ -329,7 +329,9 @@ fn layout_gains(position: Position, size: f32, layout: Layout) -> Gains {
 /// Static targets in native channel order; LFE slots remain zero for Objects.
 pub fn gains_for_layout(position: Position, size: f32, layout: Layout) -> Result<Gains> {
     if layout == Layout::Seven {
-        return Err(Error::Unsupported("D mode supports 9.1.6 and 22.2"));
+        return Err(Error::Unsupported(
+            "D mode supports 9.1.6, 8.1.4.4 and 22.2",
+        ));
     }
     validate(position, size, layout)?;
     Ok(layout_gains(
@@ -364,7 +366,9 @@ impl Plan {
             return Err(invalid());
         }
         if layout == Layout::Seven {
-            return Err(Error::Unsupported("D mode supports 9.1.6 and 22.2"));
+            return Err(Error::Unsupported(
+                "D mode supports 9.1.6, 8.1.4.4 and 22.2",
+            ));
         }
         let channels = layout.channels();
         count(inputs, channels)?;
@@ -418,8 +422,8 @@ impl Plan {
             lanes.push(lane);
         }
         lanes.sort_by_key(|lane| lane.input);
-        if layout == Layout::Room222 {
-            room_222::prepare();
+        if layout.has_floor() {
+            layered::prepare(layout);
         } else {
             let _ = lattice();
         }

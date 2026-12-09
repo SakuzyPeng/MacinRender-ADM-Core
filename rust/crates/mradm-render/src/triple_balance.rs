@@ -86,13 +86,6 @@ pub struct Outcome {
 const BED_LABELS: [&str; 10] = [
     "RC_L", "RC_R", "RC_C", "RC_LFE", "RC_Lss", "RC_Rss", "RC_Lrs", "RC_Rrs", "RC_Lts", "RC_Rts",
 ];
-/// The 22.2 extension's report labels by output channel.
-const ROOM_222_LABELS: [&str; 24] = [
-    "M+060", "M-060", "M+000", "LFE1", "M+135", "M-135", "M+030", "M-030", "M+180", "LFE2",
-    "M+090", "M-090", "U+045", "U-045", "U+000", "T+000", "U+135", "U-135", "U+090", "U-090",
-    "U+180", "B+000", "B+045", "B-045",
-];
-
 fn error(code: i32, message: impl Into<Vec<u8>>, context: impl Into<Vec<u8>>) -> Error {
     Error {
         code,
@@ -110,14 +103,11 @@ fn dsp_error(e: &mradm_dsp::Error) -> Error {
     error(dsp_code(e), e.to_string(), "Triple Balance DSP")
 }
 
-fn is_room_222(layout: &[u8]) -> bool {
-    layout == b"9+10+3" || layout == b"22.2"
-}
-
 pub(crate) fn tb_layout(layout: &[u8]) -> Option<Layout> {
     match layout {
         b"7.1.4" | b"4+7+0" => Some(Layout::Seven),
         b"9.1.6" => Some(Layout::Nine),
+        b"8.1.4.4" => Some(Layout::Bed8144),
         b"22.2" | b"9+10+3" => Some(Layout::Room222),
         _ => None,
     }
@@ -235,7 +225,7 @@ impl<'a> View<'a> {
     ) -> Result<Vec<f32>, Error> {
         let (Some(index), Some(code)) = (self.bed_channel(block), tb_layout(layout)) else {
             return Err(unsupported(
-                "room bed requires verified labels and 7.1.4/9.1.6/22.2 output",
+                "room bed requires verified labels and a supported Triple Balance output layout",
                 Vec::new(),
             ));
         };
@@ -316,24 +306,31 @@ impl<'a> View<'a> {
     }
 }
 
-/// The 22.2 room gains of a Cartesian position.
-fn room_222_gains(block: &ObjectBlock, size: f32) -> Result<panner::Gains, Error> {
+/// Spatial gains for a Cartesian position in a three-layer room.
+fn layered_gains(block: &ObjectBlock, size: f32, layout: Layout) -> Result<panner::Gains, Error> {
     let p = &block.position;
     if p.cartesian == 0 {
         return Err(unsupported(
-            "room-222 requires Cartesian coordinates",
+            if layout == Layout::Room222 {
+                "room-222 requires Cartesian coordinates"
+            } else {
+                "8.1.4.4 requires Cartesian coordinates"
+            },
             Vec::new(),
         ));
     }
-    panner::room(
-        Position {
-            x: p.x,
-            y: p.y,
-            z: p.z,
-        },
-        size,
-    )
-    .map_err(|e| dsp_error(&e))
+    layout
+        .layered_room()
+        .expect("three-layer object")
+        .gains(
+            Position {
+                x: p.x,
+                y: p.y,
+                z: p.z,
+            },
+            size,
+        )
+        .map_err(|e| dsp_error(&e))
 }
 
 fn has_extent(b: &ObjectBlock) -> bool {
@@ -356,7 +353,9 @@ impl<'a> Semantics<'a> {
         let r = request;
         let info = &view.scene.info;
         let d = r.mode == Mode::D;
-        let extended = is_room_222(r.layout_id);
+        let room = tb_layout(r.layout_id).and_then(Layout::layered_room);
+        let bed8144 = r.layout_id == b"8.1.4.4";
+        let extended = room.is_some();
         let mut document: Map = [
             ("profile", "triple-balance-objects-v1".into()),
             ("profile_version", 1i32.into()),
@@ -381,9 +380,25 @@ impl<'a> Semantics<'a> {
         let mut set = |k: &str, v: Value| {
             document.insert(k.to_owned(), v);
         };
-        if extended {
-            set("profile", "room-222-extension-v1".into());
-            set("bed_profile", "source-7.1.2-to-room-222-v1".into());
+        if let Some(room) = room {
+            set(
+                "profile",
+                if bed8144 {
+                    "triple-balance-8144-v1"
+                } else {
+                    "room-222-extension-v1"
+                }
+                .into(),
+            );
+            set(
+                "bed_profile",
+                if bed8144 {
+                    "source-7.1.2-to-8144-v1"
+                } else {
+                    "source-7.1.2-to-room-222-v1"
+                }
+                .into(),
+            );
             set(
                 "source_semantics_profile",
                 "triple-balance-objects-v1".into(),
@@ -403,23 +418,34 @@ impl<'a> Semantics<'a> {
             );
             set(
                 "lower_layer_rule",
-                "project Y onto the three-speaker front row".into(),
+                if bed8144 {
+                    "front and rear floor pairs"
+                } else {
+                    "project Y onto the three-speaker front row"
+                }
+                .into(),
             );
             set(
                 "lfe_routing",
-                if r.split_power {
+                if r.split_power && !bed8144 {
                     "split-power"
                 } else {
                     "direct"
                 }
                 .into(),
             );
-            let nodes = panner::NODES
+            let spec = layouts::find(
+                if bed8144 { "8.1.4.4" } else { "9+10+3" },
+                &layouts::Geometry::Standard,
+            )
+            .expect("registered three-layer room");
+            let nodes = room
+                .nodes
                 .iter()
                 .map(|n| {
                     obj([
                         ("channel", n.channel.into()),
-                        ("label", ROOM_222_LABELS[n.channel].into()),
+                        ("label", spec.speakers[n.channel].label.into()),
                         ("xyz", floats(&[n.position.x, n.position.y, n.position.z])),
                         ("filter", if d { Value::Null } else { n.filter.into() }),
                         // The C++ `d ? 0 : sign` is a float either way.
@@ -432,7 +458,9 @@ impl<'a> Semantics<'a> {
         if d {
             set(
                 "profile",
-                if extended {
+                if bed8144 {
+                    "triple-balance-d-8144-v1"
+                } else if extended {
                     "triple-balance-d-222-v1"
                 } else {
                     "triple-balance-d-v1"
@@ -443,7 +471,9 @@ impl<'a> Semantics<'a> {
             set("startup_ramp_frames", 1536i32.into());
             set(
                 "spatial_model",
-                if extended {
+                if bed8144 {
+                    "three-layer 8.1.4.4 room with quantized position and size"
+                } else if extended {
                     "self-defined three-layer 22.2 room with quantized position and size"
                 } else {
                     "fixed 9.1.6 room geometry with quantized position and size"
@@ -801,7 +831,8 @@ impl<'a> Semantics<'a> {
     ) -> Result<Value, Error> {
         let info = &self.view.scene.info;
         let frames = info.frames;
-        let room_222 = is_room_222(self.request.layout_id) && self.request.mode == Mode::Standard;
+        let layered = tb_layout(self.request.layout_id)
+            .filter(|l| self.request.mode == Mode::Standard && l.has_floor());
         let mut events: Vec<Value> = Vec::with_capacity(track.blocks.len());
         let mut previous = 0u64;
         for (i, block) in track.blocks.iter_mut().enumerate() {
@@ -878,9 +909,9 @@ impl<'a> Semantics<'a> {
                     floats(&[mapped.x, mapped.y, mapped.z]),
                 );
             }
-            if room_222 {
+            if let Some(layout) = layered {
                 let size = if spread_none { 0. } else { block.width };
-                let target = match room_222_gains(block, size) {
+                let target = match layered_gains(block, size, layout) {
                     Ok(t) => t,
                     Err(e) => {
                         let context =
@@ -888,7 +919,7 @@ impl<'a> Semantics<'a> {
                         return Err(self.reject(id, "position/size", &text(&e.message), &context));
                     }
                 };
-                let mix = panner::room_mix(target, size);
+                let mix = panner::layered_mix(target, size, layout);
                 event.insert("target_geometry_raw_gains".into(), floats(&target));
                 event.insert("target_mix_direct".into(), mix.direct.into());
                 event.insert("target_mix_spread_gains".into(), floats(&mix.spread));
@@ -1015,21 +1046,22 @@ fn copy_track<'a>(view: &View<'a>, track: &'a Track) -> CopyTrack<'a> {
 /// The checks on the compatibility copy.
 fn validate(view: &View, r: &Request, objects: &[CopyObject]) -> Result<(), Error> {
     let info = &view.scene.info;
-    let extended = is_room_222(r.layout_id);
+    let layered = tb_layout(r.layout_id).filter(|layout| layout.has_floor());
+    let extended = layered.is_some();
     let d = r.mode == Mode::D;
     if d && ((r.layout_id != b"9.1.6" && !extended) || info.sample_rate != 48000) {
         return Err(unsupported(
-            "Triple Balance D mode requires 48 kHz and 9.1.6 or 22.2 output",
+            "Triple Balance D mode requires 48 kHz and 9.1.6, 8.1.4.4 or 22.2 output",
             Vec::new(),
         ));
     }
     if r.layout_id != b"4+7+0" && r.layout_id != b"9.1.6" && !extended {
         return Err(unsupported(
-            "room renderer supports 7.1.4/9.1.6 and experimental 22.2",
+            "room renderer supports 7.1.4/9.1.6/8.1.4.4 and experimental 22.2",
             Vec::new(),
         ));
     }
-    if extended && info.sample_rate != 48000 {
+    if layered == Some(Layout::Room222) && info.sample_rate != 48000 {
         return Err(unsupported(
             "experimental room-222 requires 48 kHz",
             Vec::new(),
@@ -1067,7 +1099,9 @@ fn validate(view: &View, r: &Request, objects: &[CopyObject]) -> Result<(), Erro
             }
             for block in &track.blocks {
                 let extent = has_extent(block);
-                if extended && let Err(e) = room_222_gains(block, 0.) {
+                if let Some(layout) = layered
+                    && let Err(e) = layered_gains(block, 0., layout)
+                {
                     return Err(error(
                         e.code,
                         e.message,
@@ -1340,7 +1374,9 @@ fn prepare_copy(
     };
     log(
         Level::Info,
-        if is_room_222(r.layout_id) {
+        if r.layout_id == b"8.1.4.4" {
+            &b"Triple Balance: 8.1.4.4 three-layer room"[..]
+        } else if matches!(r.layout_id, b"9+10+3" | b"22.2") {
             &b"Triple Balance: experimental self-defined 22.2 extension"[..]
         } else {
             &b"Triple Balance: Cartesian Objects and verified 7.1.2 bed"[..]

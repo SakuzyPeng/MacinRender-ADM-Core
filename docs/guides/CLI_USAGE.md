@@ -51,7 +51,7 @@
 普通输入支持 PCM 16/24/32-bit 与 IEEE float32 WAVE / RF64 / BW64，限制为 1–64 声道。
 默认 `--input-layout auto` 按优先级识别：`axml` 使用 ADM 导入，随后识别
 WAVEFORMATEXTENSIBLE channel mask；无效 ADM 直接报错。也可显式选择
-`5.1`、`5.1.2`、`7.1`、`5.1.4`、`7.1.4`、`9.1.4`、`9.1.6`、`22.2`，或用
+`5.1`、`5.1.2`、`7.1`、`5.1.4`、`7.1.4`、`9.1.4`、`9.1.6`、`22.2`、`8.1.4.4`，或用
 `--input-channels` 按文件顺序给出受控标签。
 
 坐标约定为方位角 `+` 向左、`-` 向右、`0°` 正前，仰角 `+` 向上。别名具有固定语义：
@@ -65,7 +65,7 @@ WAVEFORMATEXTENSIBLE channel mask；无效 ADM 直接报错。也可显式选择
 `triple-balance` 是独立的房间坐标渲染后端，点源沿 X/Y/Z 三轴逐层进行等功率声像分配，
 并提供已验证的 48 kHz 等尺寸对象处理。7.1.4 / 9.1.6 保留现有参考对齐行为；22.2 为项目自有扩展。
 当前支持范围和输入限制见 [Triple Balance 渲染器](../architecture/TRIPLE_BALANCE_RENDERER.md)。
-D mode 通过 `--triple-balance-mode d` 选择，采用相干尺寸分配，支持 48 kHz 的 9.1.6 和实验性 22.2 离线输出。
+D mode 通过 `--triple-balance-mode d` 选择，采用相干尺寸分配，支持 48 kHz 的 9.1.6、8.1.4.4 和实验性 22.2 离线输出。
 22.2 双 LFE 等功率分配使用 `--lfe-routing split-power`，每路增益为 `1/sqrt(2)`。
 默认 `standard` 保留现有模式，7.1.4 和实时监听继续使用标准模式。
 CLI、C ABI 和 GUI 批量渲染可选；C API 和 GUI 系统空间音频监听支持实时播放、精确跳转、增益／静音与等尺寸倍率编辑。旧 `--speaker-panner` 参数已删除。
@@ -79,7 +79,7 @@ CLI、C ABI 和 GUI 批量渲染可选；C API 和 GUI 系统空间音频监听�
 |---|---|---|---|
 | EAR（兼容名 `libear`） | `--renderer auto` / `ear` | Objects / DirectSpeakers / HOA | 多声道扬声器 |
 | SAF VBAP | `--renderer saf` | Objects / DirectSpeakers | 多声道扬声器 |
-| Triple Balance | `--renderer triple-balance` | Cartesian Objects / 标准 7.1.2 bed | 7.1.4 / 9.1.6 / 22.2，离线与实时监听 |
+| Triple Balance | `--renderer triple-balance` | Cartesian Objects / 标准 7.1.2 bed | 7.1.4 / 9.1.6 / 8.1.4.4 / 22.2，离线与实时监听 |
 | HOA 编码 | `--renderer hoa` | Objects / DirectSpeakers | HOA3 16ch（ACN/SN3D） |
 | SAF HRTF 双耳 | `--renderer saf-binaural` | Objects / DirectSpeakers | 2ch 双耳 |
 | Apple AUSpatialMixer | `--renderer apple` | Objects / DirectSpeakers | 2ch 双耳 / 多声道扬声器（macOS） |
@@ -145,6 +145,9 @@ HOA 直接回放在 macOS 上使用 CAF PCM、APAC MPEG-4 与 APAC CAF。WAV HOA
 
 ## 输出布局
 
+完整 Windows 静态床用 `--output-layout 8.1.4.4`。例如 `mradm render -i input.wav -o output.wav --renderer saf --output-layout 8.1.4.4 --speaker-geometry windows-sonic`。支持 EAR、SAF VBAP 和 Triple Balance，详见 [17 路顺序与文件格式](../architecture/WINDOWS_STATIC_BED.md)。
+
+
 | 常用名称 / CLI 值 | 声道数 | EAR | SAF VBAP | Apple |
 |---|---:|---|---|---|
 | `5.1` | 6 | yes | yes | yes |
@@ -154,6 +157,7 @@ HOA 直接回放在 macOS 上使用 CAF PCM、APAC MPEG-4 与 APAC CAF。WAV HOA
 | `9.1.4` | 14 | yes | yes | - |
 | `7.1.4` | 12 | yes | yes | yes |
 | `9.1.6` | 16 | yes | yes | yes |
+| `8.1.4.4` | 17 | yes | yes | - |
 | `22.2` | 24 | yes | yes | yes |
 | `hoa3` | 16 | - | - | - |
 
@@ -179,7 +183,7 @@ mradm render -i input.wav -o output.wav --renderer saf --output-layout 7.1.4 --s
 
 桌面端批渲染可在“扬声器几何”旁点 **＋** 选择 JSON 文件，再从下拉框切回预设。坐标只用于渲染，文件的声道数、标签、顺序和 LFE 路由保持不变。此配置不设置距离、补偿延时或电平。Apple 渲染器、双耳、HOA 和系统空间音频监听不接受此文件。
 
-Triple Balance 在其支持的布局中同样接受 `--speaker-geometry apple` 或实测文件。Standard 模式支持 7.1.4、9.1.6 和实验性 22.2。D 模式支持 48 kHz 的 9.1.6 和实验性 22.2 离线渲染。[坐标换算与布局校验](../architecture/TRIPLE_BALANCE_RENDERER.md#扬声器几何)说明了对象和固定 7.1.2 bed 的行为。
+Triple Balance 的 7.1.4、9.1.6 和 22.2 支持 `--speaker-geometry apple`。8.1.4.4 可使用标准、Windows 预设或实测文件。Standard 模式支持 7.1.4、9.1.6、8.1.4.4 和实验性 22.2。D 模式支持 48 kHz 的 9.1.6、8.1.4.4 和实验性 22.2 离线渲染。[坐标换算与布局校验](../architecture/TRIPLE_BALANCE_RENDERER.md#扬声器几何)说明了对象和固定 7.1.2 bed 的行为。
 
 DirectSpeakers 可用 `--direct-speakers-routing auto|label|position|matrix` 切换。默认 `auto` 在 SAF / Apple
 扬声器上解析为 `label`：先精确
@@ -220,7 +224,7 @@ Apple binaural 的 `auto` 仍为 `position`，显式 `label` 返回 unsupported�
 |---|---|---|---|
 | WAV / FLAC | `7.1` | WAVE_7_1 / `wav71` | L R C LFE Rls Rrs Ls Rs |
 | WAV | `7.1.4` | WAVEFORMATEXTENSIBLE `0x2D63F` | L R C LFE Rls Rrs Ls Rs U+045 U-045 U+135 U-135 |
-| WAV | `9.1.4` / `9.1.6` / `22.2` | ADM DirectSpeakers AXML/CHNA | `mradm layouts --format wav` 所列的精确 ADM 顺序 |
+| WAV | `9.1.4` / `9.1.6` / `8.1.4.4` / `22.2` | ADM DirectSpeakers AXML/CHNA | `mradm layouts --format wav` 所列的精确 ADM 顺序 |
 | WAV | `binaural` | ADM Binaural `leftEar/rightEar` AXML/CHNA | leftEar rightEar |
 | APAC / M4A | `7.1` | CoreAudio `AudioUnit_7_1` | L R C LFE Ls Rs Rls Rrs |
 | APAC / CAF | `9.1.6` | CoreAudio `Atmos_9_1_6` | L R C LFE Ls Rs Rls Rrs Lw Rw Vhl Vhr Ltm Rtm Ltr Rtr |
@@ -233,7 +237,7 @@ Apple binaural 的 `auto` 仍为 `position`，显式 `label` 返回 unsupported�
 | 选项 | 说明 | 默认值 |
 |---|---|---|
 | `--renderer auto\|ear\|saf\|triple-balance\|hoa\|saf-binaural\|apple` | 选择渲染后端 | `auto` |
-| `--input-layout auto\|5.1\|5.1.2\|7.1\|5.1.4\|7.1.4\|9.1.4\|9.1.6\|22.2` | 普通 WAVE 输入布局；`auto` 优先 ADM，其次识别 channel mask | `auto` |
+| `--input-layout auto\|5.1\|5.1.2\|7.1\|5.1.4\|7.1.4\|9.1.4\|9.1.6\|22.2\|8.1.4.4` | 普通 WAVE 输入布局；`auto` 优先 ADM，其次识别 channel mask | `auto` |
 | `--input-channels <csv>` | 自定义普通输入标签，严格按文件声道顺序；与显式 `--input-layout` 二选一 | 关闭 |
 | `--output-layout <layout>` | 输出语义或布局：`binaural`、多声道布局或 `hoa3` | `binaural` |
 | `--speaker-geometry-file <json>` | 使用所选扬声器布局的实测方向（EAR / SAF / Triple Balance） | 无 |

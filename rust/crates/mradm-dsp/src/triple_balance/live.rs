@@ -129,10 +129,11 @@ impl Lane {
             };
             self.point = panner::point(position, 1., layout).expect("validated live point");
         } else {
-            self.mix = if layout == Layout::Room222 {
-                panner::room_mix(
-                    panner::room(position, size).expect("validated live room"),
+            self.mix = if let Some(room) = layout.layered_room() {
+                panner::layered_mix(
+                    room.gains(position, size).expect("validated live room"),
                     size,
+                    layout,
                 )
             } else {
                 let q = panner::quantize(position.internal(), size).expect("validated live size");
@@ -166,8 +167,8 @@ impl Lane {
             self.size_active = active;
             let dry = input * self.mix.direct;
             let mut values = self.point.map(|gain| dry * gain);
-            if layout == Layout::Room222 {
-                for node in &panner::NODES {
+            if let Some(room) = layout.layered_room() {
+                for node in room.nodes {
                     let mut wet = input;
                     if node.filter >= 0 {
                         wet = 0.9219544529914856 * wet

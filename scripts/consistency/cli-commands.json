@@ -24,6 +24,8 @@
     {"id": "layouts-all-wav", "args": ["layouts", "--format", "wav"]},
     {"id": "layouts-bad-renderer", "args": ["layouts", "--format", "wav", "--layout", "5.1", "--renderer", "nope"], "class": "parse-error"},
 
+    {"id": "layouts-wav-8144", "args": ["layouts", "--format", "wav", "--layout", "8.1.4.4"]},
+    {"id": "speaker-geometry-template-8144", "args": ["speaker-geometry-template", "8.1.4.4", "--speaker-geometry", "windows-sonic"]},
     {"id": "speaker-geometry-template-714", "args": ["speaker-geometry-template", "7.1.4"]},
     {"id": "speaker-geometry-template-sonic", "args": ["speaker-geometry-template", "7.1.4", "--speaker-geometry", "windows-sonic"]},
     {"id": "speaker-geometry-template-unknown", "args": ["speaker-geometry-template", "11.1.8"]},

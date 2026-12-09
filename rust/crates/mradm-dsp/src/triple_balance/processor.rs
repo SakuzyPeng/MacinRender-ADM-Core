@@ -188,8 +188,8 @@ impl Track {
                     "Triple Balance requires nondecreasing metadata timestamps",
                 ));
             }
-            if layout == Layout::Room222 {
-                panner::room(e.position.adm(), e.size)?;
+            if let Some(room) = layout.layered_room() {
+                room.gains(e.position.adm(), e.size)?;
             } else {
                 panner::quantize(e.position, e.size).map_err(|_| {
                     Error::Unsupported(
@@ -427,17 +427,18 @@ impl Processor {
                 s.size = 0.;
             }
         }
-        let (mix, point) = if layout == Layout::Room222 {
+        let (mix, point) = if let Some(room) = layout.layered_room() {
             if s.cached_size != s.size || s.cached_position != s.position {
                 let mut p = s.position.adm();
-                s.cached = panner::room_mix(
-                    panner::room(p, s.size).expect("validated room position"),
+                s.cached = panner::layered_mix(
+                    room.gains(p, s.size).expect("validated room position"),
                     s.size,
+                    layout,
                 );
                 if s.cached.direct == 0. {
                     p.z = 0.;
                 }
-                s.cached_point = panner::room(p, 0.).expect("validated room point");
+                s.cached_point = room.gains(p, 0.).expect("validated room point");
                 s.cached_position = s.position;
                 s.cached_size = s.size;
             }
@@ -484,8 +485,8 @@ impl Processor {
             let now = (f + 1) as f32 / 512.;
             let before = 1. - now;
             let dry = s.pending[f] * (s.previous.direct * before + mix.direct * now);
-            if layout == Layout::Room222 {
-                for node in &panner::NODES {
+            if let Some(room) = layout.layered_room() {
+                for node in room.nodes {
                     let c = node.channel;
                     let mut wet = s.pending[f];
                     if node.filter >= 0 {
@@ -534,7 +535,7 @@ impl Processor {
             pending: s.pending_frames,
             position: s.position,
             size: s.size,
-            quantized: if self.track.layout == Layout::Room222 {
+            quantized: if self.track.layout.has_floor() {
                 [-1; 4]
             } else {
                 panner::quantize(s.position, s.size).expect("valid state")

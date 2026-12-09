@@ -52,6 +52,54 @@ pub const NODES: [Node; 22] = [
     node(14, 0., A, 1., -1, 0.),
     node(13, A, A, 1., 3, -1.),
 ];
+/// Rows are ordered rear to front within each layer, and left to right within each row.
+pub struct LayeredRoom {
+    pub nodes: &'static [Node],
+    pub(super) layers: [&'static [(usize, usize)]; 3],
+}
+pub static ROOM_222: LayeredRoom = LayeredRoom {
+    nodes: &NODES,
+    layers: [
+        &[(0, 3)],
+        &[(3, 6), (6, 8), (8, 10), (10, 13)],
+        &[(13, 16), (16, 19), (19, 22)],
+    ],
+};
+pub static BED_8144: LayeredRoom = LayeredRoom {
+    nodes: &[
+        node(14, -A, -A, -1., 0, 1.),
+        node(15, A, -A, -1., 0, -1.),
+        node(12, -A, A, -1., 3, 1.),
+        node(13, A, A, -1., 3, -1.),
+        node(6, -1., -1., 0., 2, 1.),
+        node(16, 0., -1., 0., -1, 0.),
+        node(7, 1., -1., 0., 2, -1.),
+        node(4, -1., 0., 0., 1, 1.),
+        node(5, 1., 0., 0., 1, -1.),
+        node(0, -1., 1., 0., 0, 1.),
+        node(2, 0., 1., 0., -1, 0.),
+        node(1, 1., 1., 0., 0, -1.),
+        node(10, -A, -A, 1., 0, 1.),
+        node(11, A, -A, 1., 0, -1.),
+        node(8, -A, A, 1., 3, 1.),
+        node(9, A, A, 1., 3, -1.),
+    ],
+    layers: [
+        &[(0, 2), (2, 4)],
+        &[(4, 7), (7, 9), (9, 12)],
+        &[(12, 14), (14, 16)],
+    ],
+};
+impl Layout {
+    pub fn layered_room(self) -> Option<&'static LayeredRoom> {
+        match self {
+            Self::Room222 => Some(&ROOM_222),
+            Self::Bed8144 => Some(&BED_8144),
+            _ => None,
+        }
+    }
+}
+
 fn pair(f: f64) -> (f64, f64) {
     let angle = f.clamp(0., 1.) * std::f64::consts::PI * 0.5;
     (libm::cos(angle), libm::sin(angle))
@@ -99,8 +147,8 @@ pub fn point(position: Position, gain: f32, layout: Layout) -> Result<Gains> {
     if !gain.is_finite() {
         return Err(invalid());
     }
-    if layout == Layout::Room222 {
-        let mut g = room(position, 0.)?;
+    if let Some(geometry) = layout.layered_room() {
+        let mut g = geometry.gains(position, 0.)?;
         for x in &mut g {
             *x *= gain;
         }
@@ -215,47 +263,51 @@ fn power_weights(knots: &[f64], lo: f64, hi: f64) -> [f64; 4] {
     w
 }
 pub fn room(p: Position, size: f32) -> Result<Gains> {
-    validate(p, size, true)?;
-    let interval = |c: f32| {
-        (
-            (-1f64).max(f64::from(c) - f64::from(size)),
-            1f64.min(f64::from(c) + f64::from(size)),
-        )
-    };
-    let (xlo, xhi) = interval(p.x);
-    let (ylo, yhi) = interval(p.y);
-    let (zlo, zhi) = interval(p.z);
-    let vertical = power_weights(&[-1., 0., 1.], zlo, zhi);
-    let ranges: [&[(usize, usize)]; 3] = [
-        &[(0, 3)],
-        &[(3, 6), (6, 8), (8, 10), (10, 13)],
-        &[(13, 16), (16, 19), (19, 22)],
-    ];
-    let mut power = [0f64; 24];
-    for i in 0..3 {
-        let rows = ranges[i];
-        let mut depths = [0.; 4];
-        for (j, &(a, _)) in rows.iter().enumerate() {
-            depths[j] = f64::from(NODES[a].position.y);
-        }
-        let row_weights = power_weights(&depths[..rows.len()], ylo, yhi);
-        for (j, &(a, b)) in rows.iter().enumerate() {
-            let mut widths = [0.; 3];
-            for (k, n) in NODES[a..b].iter().enumerate() {
-                widths[k] = f64::from(n.position.x);
+    ROOM_222.gains(p, size)
+}
+impl LayeredRoom {
+    pub fn gains(&self, p: Position, size: f32) -> Result<Gains> {
+        validate(p, size, true)?;
+        let interval = |c: f32| {
+            (
+                (-1f64).max(f64::from(c) - f64::from(size)),
+                1f64.min(f64::from(c) + f64::from(size)),
+            )
+        };
+        let (xlo, xhi) = interval(p.x);
+        let (ylo, yhi) = interval(p.y);
+        let (zlo, zhi) = interval(p.z);
+        let vertical = power_weights(&[-1., 0., 1.], zlo, zhi);
+        let mut power = [0f64; 24];
+        for i in 0..3 {
+            let rows = self.layers[i];
+            let mut depths = [0.; 4];
+            for (j, &(a, _)) in rows.iter().enumerate() {
+                depths[j] = f64::from(self.nodes[a].position.y);
             }
-            let horizontal = power_weights(&widths[..b - a], xlo, xhi);
-            for (k, n) in NODES[a..b].iter().enumerate() {
-                power[n.channel] += vertical[i] * row_weights[j] * horizontal[k];
+            let row_weights = power_weights(&depths[..rows.len()], ylo, yhi);
+            for (j, &(a, b)) in rows.iter().enumerate() {
+                let mut widths = [0.; 3];
+                for (k, n) in self.nodes[a..b].iter().enumerate() {
+                    widths[k] = f64::from(n.position.x);
+                }
+                let horizontal = power_weights(&widths[..b - a], xlo, xhi);
+                for (k, n) in self.nodes[a..b].iter().enumerate() {
+                    power[n.channel] += vertical[i] * row_weights[j] * horizontal[k];
+                }
             }
         }
+        Ok(power.map(|x| x.sqrt() as f32))
     }
-    Ok(power.map(|x| x.sqrt() as f32))
 }
 pub fn room_mix(spatial: Gains, size: f32) -> Mix {
-    mix(spatial, size, true)
+    layered_mix(spatial, size, Layout::Room222)
 }
-fn mix(spatial: Gains, size: f32, extended: bool) -> Mix {
+pub fn layered_mix(spatial: Gains, size: f32, layout: Layout) -> Mix {
+    mix(spatial, size, Some(layout))
+}
+fn mix(spatial: Gains, size: f32, room: Option<Layout>) -> Mix {
+    let extended = room.is_some();
     let phase = if extended {
         (size / 0.2).clamp(0., 1.) * std::f32::consts::PI / 2.
     } else {
@@ -270,13 +322,13 @@ fn mix(spatial: Gains, size: f32, extended: bool) -> Mix {
     let mut front = 0.;
     let mut rest = 0.;
     let is_front = |i: usize| {
-        if extended {
+        if room == Some(Layout::Room222) {
             i == 2 || i == 6 || i == 7
         } else {
             i < 3
         }
     };
-    let n = if extended { 24 } else { 11 };
+    let n = room.map_or(11, Layout::channels);
     for i in 0..n {
         result.spread[i] = spatial[i] * (sine * sine);
         if is_front(i) {
@@ -679,5 +731,5 @@ pub fn raw(q: [i32; 4]) -> Result<SizeGains> {
 pub fn size_mix(raw: SizeGains, size: f32) -> Mix {
     let mut spatial = [0.; 24];
     spatial[..11].copy_from_slice(&raw);
-    mix(spatial, size, false)
+    mix(spatial, size, None)
 }
