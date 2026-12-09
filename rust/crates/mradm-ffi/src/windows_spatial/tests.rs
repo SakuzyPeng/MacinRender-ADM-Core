@@ -157,7 +157,7 @@ fn invalid_layout_and_width_fail_before_device_activation() {
             "layout=4+7+0 channels=2",
         ),
     ] {
-        let table = open(id.into(), 0);
+        let table = open(id.into(), Geometry::Standard);
         let device = unsafe { crate::render::device_island::Device::adopt(&table) };
         unsafe extern "C" fn silence(
             _: *mut c_void,
@@ -280,7 +280,7 @@ fn failed_start_can_retry_and_stop_joins_the_last_pull() {
         events,
     };
     let user = std::ptr::from_ref(&pull).cast_mut().cast();
-    let table = open("4+7+0".into(), 0);
+    let table = open("4+7+0".into(), Geometry::Standard);
     let device = unsafe { crate::render::device_island::Device::adopt(&table) };
     let bad = device.start(12, 0, user, blocked_pull).unwrap_err();
     assert_eq!(bad.code, code::UNSUPPORTED);
