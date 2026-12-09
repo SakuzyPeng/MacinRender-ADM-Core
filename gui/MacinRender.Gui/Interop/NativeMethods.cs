@@ -114,6 +114,10 @@ internal static partial class NativeMethods
     internal static partial AdmErrorCode adm_render_options_set_speaker_geometry(AdmRenderOptionsHandle opts,
         AdmSpeakerGeometry geometry);
 
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial AdmErrorCode adm_render_options_set_speaker_geometry_file(AdmRenderOptionsHandle opts,
+        string path, out IntPtr error);
+
     [LibraryImport(Lib)]
     internal static partial AdmErrorCode adm_render_options_set_direct_speakers_routing_mode(
         AdmRenderOptionsHandle opts, AdmDirectSpeakersRoutingMode mode);

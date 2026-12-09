@@ -11,6 +11,7 @@ use mradm_dsp::room::screen::RoomScreenGeometry;
 use mradm_engine::backend::Screens as EngineScreens;
 use mradm_engine::render::{PathText, Request as EngineRequest, RoomOptions, SofaPath};
 use mradm_ffi::api::room::RoomProfileHandle;
+use mradm_scene::layouts::Geometry;
 use std::ffi::c_char;
 use std::ptr;
 
@@ -67,7 +68,7 @@ pub struct adm_render_options_t {
     capture_semantic_report: bool,
     default_interp_ms: u32,
     object_smoothing_frames: u32,
-    speaker_geometry: u32,
+    speaker_geometry: Geometry,
     direct_speakers_routing_mode: u32,
     speaker_spread_mode: u32,
     triple_balance_mode: u32,
@@ -116,7 +117,7 @@ impl adm_render_options_t {
             capture_semantic_report: false,
             default_interp_ms: 5,
             object_smoothing_frames: 0,
-            speaker_geometry: 0,
+            speaker_geometry: Geometry::Standard,
             direct_speakers_routing_mode: 0,
             speaker_spread_mode: 0,
             triple_balance_mode: 0,
@@ -207,7 +208,7 @@ impl adm_render_options_t {
             capture_semantic_report: self.capture_semantic_report,
             default_interp_ms: self.default_interp_ms,
             object_smoothing_frames: self.object_smoothing_frames,
-            speaker_geometry: self.speaker_geometry,
+            speaker_geometry: self.speaker_geometry.clone(),
             direct_speakers_routing_mode: self.direct_speakers_routing_mode,
             speaker_spread_mode: self.speaker_spread_mode,
             triple_balance_mode: self.triple_balance_mode,
@@ -301,7 +302,7 @@ impl adm_render_options_t {
                 capture_semantic_report: self.capture_semantic_report,
                 default_interp_ms: self.default_interp_ms,
                 object_smoothing_frames: self.object_smoothing_frames,
-                apple_geometry: self.speaker_geometry == 1,
+                geometry: self.speaker_geometry.clone(),
                 routing: self.direct_speakers_routing_mode,
                 speaker_spread: self.speaker_spread_mode,
                 triple_balance_mode: self.triple_balance_mode,
@@ -736,7 +737,80 @@ pub unsafe extern "C" fn adm_render_options_set_speaker_geometry(
     opts: *mut adm_render_options_t,
     geometry: i32,
 ) -> i32 {
-    unsafe { set_enum(opts, geometry, 1, |o, v| o.speaker_geometry = v) }
+    unsafe {
+        set_enum(opts, geometry, 1, |o, v| {
+            o.speaker_geometry = if v == 1 {
+                Geometry::Apple
+            } else {
+                Geometry::Standard
+            }
+        })
+    }
+}
+
+/// Parse before replacing the previous setting. The caller may free the source after return.
+unsafe fn set_custom_geometry(
+    opts: *mut adm_render_options_t,
+    source: *const c_char,
+    out_error: *mut *mut c_char,
+    read: impl FnOnce(&[u8]) -> Result<Geometry, mradm_engine::request::Error>,
+) -> i32 {
+    if !out_error.is_null() {
+        unsafe {
+            *out_error = ptr::null_mut();
+        }
+    }
+    let o = options_or!(opts, guard::OK);
+    guard::code(|| {
+        let result = if source.is_null() {
+            Ok(Geometry::Standard)
+        } else {
+            read(unsafe { c_str(source) })
+        };
+        match result {
+            Ok(geometry) => {
+                o.speaker_geometry = geometry;
+                guard::OK
+            }
+            Err(e) => {
+                if !out_error.is_null()
+                    && unsafe { crate::scene::owned(e.message.as_bytes(), out_error) }.is_err()
+                {
+                    return guard::INTERNAL;
+                }
+                crate::error::map(e.code)
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adm_render_options_set_speaker_geometry_json(
+    opts: *mut adm_render_options_t,
+    json: *const c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    unsafe { set_custom_geometry(opts, json, out_error, mradm_engine::speaker_geometry::parse) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adm_render_options_set_speaker_geometry_file(
+    opts: *mut adm_render_options_t,
+    path: *const c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        set_custom_geometry(opts, path, out_error, |bytes| {
+            let path = std::str::from_utf8(bytes).map_err(|_| {
+                mradm_engine::request::Error::new(
+                    guard::INVALID_ARGUMENT,
+                    "Speaker geometry path must be UTF-8",
+                    "",
+                )
+            })?;
+            mradm_engine::speaker_geometry::load(std::path::Path::new(path))
+        })
+    }
 }
 
 #[unsafe(no_mangle)]

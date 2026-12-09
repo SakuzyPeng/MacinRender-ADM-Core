@@ -359,7 +359,14 @@ fn render() -> Sub {
             Member(&["standard", "apple"]),
             "Output speaker coordinates for EAR/SAF: standard (existing project/ADM geometry) or \
              apple (CoreAudio fixed geometry); Apple renderer always uses apple",
-        ),
+        )
+        .excludes("--speaker-geometry-file"),
+        opt(
+            "--speaker-geometry-file",
+            Text,
+            "Custom EAR/SAF output speaker directions (JSON from speaker-geometry-template)",
+        )
+        .excludes("--speaker-geometry"),
         opt(
             "--direct-speakers-routing",
             Member(&["auto", "label", "position", "matrix"]),
@@ -471,6 +478,16 @@ fn subcommands() -> Vec<Sub> {
             about: "List available renderer backends and supported layouts",
             hidden: false,
             options: vec![],
+        },
+        Sub {
+            name: "speaker-geometry-template",
+            about: "Print editable output speaker directions as JSON",
+            hidden: false,
+            options: vec![
+                opt("layout", Text, "Loudspeaker layout, e.g. 7.1.4")
+                    .positional()
+                    .required(),
+            ],
         },
         Sub {
             name: "layouts",

@@ -13,7 +13,7 @@ use mradm_scene::layouts::{Geometry, find};
 use std::sync::Arc;
 
 fn speakers(layout: &str) -> Vec<Speaker<'static>> {
-    find(layout, Geometry::Standard)
+    find(layout, &Geometry::Standard)
         .unwrap()
         .speakers
         .iter()

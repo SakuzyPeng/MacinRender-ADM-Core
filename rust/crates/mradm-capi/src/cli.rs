@@ -153,7 +153,7 @@ fn engine_request(request: &Request<'_, RoomProfileHandle>) -> Option<EngineRequ
         capture_semantic_report: false,
         default_interp_ms: request.default_interp_ms,
         object_smoothing_frames: request.object_smoothing_frames,
-        apple_geometry: request.apple_geometry,
+        geometry: request.geometry.clone(),
         routing: request.routing,
         speaker_spread: request.speaker_spread,
         triple_balance_mode: request.triple_balance_mode,
@@ -198,6 +198,14 @@ impl Service for Engine {
         islands
             .and_then(|p| unsafe { mradm_ffi::api::islands::platform(p, facts) })
             .unwrap_or_default()
+    }
+
+    fn load_speaker_geometry(
+        &self,
+        path: &[u8],
+    ) -> Result<mradm_scene::layouts::Geometry, Vec<u8>> {
+        mradm_engine::speaker_geometry::load(&fs_path(path))
+            .map_err(|e| format!("{} ({})", e.message, String::from_utf8_lossy(path)).into_bytes())
     }
 
     fn load_screens(&self, path: &[u8]) -> Result<Screens, Vec<u8>> {

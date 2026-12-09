@@ -15,6 +15,7 @@ public sealed record RenderSettings
     public double? LoudnessTargetLufs { get; init; }
     public string? SofaPath { get; init; }
     public string? SemanticPolicyJson { get; init; }
+    public string? SpeakerGeometryFile { get; init; }
     public AdmSpeakerGeometry SpeakerGeometry { get; init; } = AdmSpeakerGeometry.Standard;
     public AdmTripleBalanceMode TripleBalanceMode { get; init; } = AdmTripleBalanceMode.Standard;
     public AdmLfeRoutingMode LfeRoutingMode { get; init; } = AdmLfeRoutingMode.Direct;

@@ -12,6 +12,7 @@ mod output;
 
 use mradm_dsp::room::screen::RoomScreenGeometry;
 pub use mradm_engine::catalog::Platform;
+use mradm_scene::layouts::Geometry;
 use output::{Level, Logger, stderr, stdout};
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,7 +91,7 @@ pub struct Request<'a, R> {
     pub semantic_report: Option<&'a [u8]>,
     pub default_interp_ms: u32,
     pub object_smoothing_frames: u32,
-    pub apple_geometry: bool,
+    pub geometry: Geometry,
     pub routing: u32,
     pub matrix: Option<&'a [u8]>,
     pub speaker_spread: u32,
@@ -122,6 +123,7 @@ pub trait Service {
     type Interrupt: Interrupt;
 
     fn platform(&self, facts: Facts) -> Platform;
+    fn load_speaker_geometry(&self, path: &[u8]) -> Result<Geometry, Vec<u8>>;
     /// `load_screen_config`.
     fn load_screens(&self, path: &[u8]) -> Result<Screens, Vec<u8>>;
     /// `RoomProfile::load`, with the late field trimmed by `late_db` dB (0: the package's level).
@@ -197,6 +199,18 @@ pub fn run(service: &impl Service, args: Vec<OsString>) -> i32 {
             &text("--write-semantic-policy-template"),
             &log,
         ),
+        "speaker-geometry-template" => match mradm_engine::speaker_geometry::template(
+            &String::from_utf8_lossy(&text("layout")),
+        ) {
+            Ok(json) => {
+                stdout(format!("{json}\n").as_bytes());
+                0
+            }
+            Err(e) => {
+                log.error(e.message.as_bytes());
+                1
+            }
+        },
         "backends" => catalog::backends(service),
         "layouts" => catalog::layouts(
             service,
@@ -445,7 +459,19 @@ fn render(service: &impl Service, v: &args::Values<'_>, log: &Logger) -> i32 {
         semantic_report: report.as_deref(),
         default_interp_ms: v.uint("--interp-ms").unwrap_or(5),
         object_smoothing_frames: v.uint("--object-smoothing-frames").unwrap_or(0),
-        apple_geometry: v.text_or("--speaker-geometry", "standard") == b"apple",
+        geometry: if let Some(path) = v.text("--speaker-geometry-file") {
+            match service.load_speaker_geometry(&path) {
+                Ok(g) => g,
+                Err(message) => {
+                    log.error(&message);
+                    return 1;
+                }
+            }
+        } else if v.text_or("--speaker-geometry", "standard") == b"apple" {
+            Geometry::Apple
+        } else {
+            Geometry::Standard
+        },
         routing: index_of(
             &v.text_or("--direct-speakers-routing", "auto"),
             &["auto", "label", "position", "matrix"],

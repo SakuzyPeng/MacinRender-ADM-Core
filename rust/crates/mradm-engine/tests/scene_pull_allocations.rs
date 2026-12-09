@@ -55,7 +55,7 @@ fn pulls_do_not_allocate() {
     let renderer = renderer::Config {
         selection: Selection::SafBinaural,
         layout_id: b"binaural",
-        apple_geometry: false,
+        geometry: Default::default(),
         speaker_spread: SpeakerSpread::Automatic,
         binaural_spread: BinauralSpreadMode::Automatic,
         split_power: false,
@@ -162,7 +162,7 @@ fn output_session_pulls_do_not_allocate() {
     let renderer = renderer::Config {
         selection: Selection::Saf,
         layout_id: b"0+2+0",
-        apple_geometry: false,
+        geometry: Default::default(),
         speaker_spread: SpeakerSpread::Automatic,
         binaural_spread: BinauralSpreadMode::Automatic,
         split_power: false,
@@ -285,7 +285,7 @@ fn session_pulls_through_hptf_volume_and_underruns_do_not_allocate() {
         let renderer = renderer::Config {
             selection,
             layout_id: layout,
-            apple_geometry: false,
+            geometry: Default::default(),
             speaker_spread: SpeakerSpread::Automatic,
             binaural_spread: BinauralSpreadMode::Automatic,
             split_power: false,

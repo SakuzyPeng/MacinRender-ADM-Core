@@ -28,7 +28,7 @@ pub(crate) fn assign(descriptions: &mut [RoomDescription], candidates: &[Candida
         return;
     };
     let preset = find_input_layout(layout.id()).expect("built-in speaker layout");
-    let apple = layouts::find(preset.internal_id, Geometry::Apple).expect("built-in Apple layout");
+    let apple = layouts::find(preset.internal_id, &Geometry::Apple).expect("built-in Apple layout");
     let mut standard_positions = true;
     let mut apple_positions = true;
     let mut seen = 0u32;

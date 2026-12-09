@@ -72,7 +72,12 @@ public sealed class MonitorService : IDisposable
                 return AdmErrorCode.Internal;
             }
 
-            AdmRenderService.ApplySettings(opts, settings);
+            if (AdmRenderService.ApplySettings(opts, settings) is { } failure)
+            {
+                LastStartFailureDetails = failure.Message;
+                ctx.Dispose();
+                return failure.Code;
+            }
             var rc = NativeMethods.adm_create_monitor_ex(ctx, inputPath, opts, deviceId, out var monitor);
             if (rc != AdmErrorCode.Ok || monitor.IsInvalid)
             {
@@ -180,7 +185,11 @@ public sealed class MonitorService : IDisposable
             return AdmErrorCode.Internal;
         }
 
-        AdmRenderService.ApplySettings(opts, settings);
+        if (AdmRenderService.ApplySettings(opts, settings) is { } failure)
+        {
+            LastOperationFailureDetails = failure.Message;
+            return failure.Code;
+        }
         LastOperationFailureDetails = null;
         var rc = NativeMethods.adm_monitor_switch_backend(m, opts);
         if (rc != AdmErrorCode.Ok)

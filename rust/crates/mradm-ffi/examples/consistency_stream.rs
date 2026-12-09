@@ -212,7 +212,7 @@ fn replay(
     let request = backend::Request {
         kind: kind(resolved.backend),
         layout_id: resolved.effective_output_layout.as_bytes(),
-        apple_geometry: false,
+        geometry: Default::default(),
         routing: Routing::Automatic,
         matrix: None,
         speaker_spread: SpeakerSpread::Automatic,

@@ -875,3 +875,59 @@ fn room_late_levels_reach_room_check_and_the_render() {
     assert_eq!(full.len(), trimmed.len());
     assert_ne!(full, trimmed, "the late level changes the rendered PCM");
 }
+
+#[test]
+fn custom_speaker_geometry_template_file_and_errors() {
+    let Some(exe) = exe() else { return };
+    let dir = Dir::new("speaker-geometry");
+    let input = object_input(&dir);
+    let path = dir.file("positions.json");
+    let out = dir.file("output.wav");
+    let template = success_stdout(&exe, &["speaker-geometry-template", "7.1.4"]);
+    has_all(&template, &["mradm.speaker-geometry.v1", "U+045"]);
+    assert!(!template.contains("LFE"));
+    std::fs::write(
+        &path,
+        include_bytes!("../../../../examples/speaker-geometry-7.1.4.json"),
+    )
+    .unwrap();
+    let args = [
+        "render",
+        "-i",
+        &input,
+        "-o",
+        &out,
+        "--output-layout",
+        "7.1.4",
+        "--speaker-geometry-file",
+        &path,
+    ];
+    for backend in ["auto", "saf"] {
+        let (code, text) = run(
+            &exe,
+            &[args.as_slice(), &["--renderer", backend, "-v"]].concat(),
+        );
+        assert!(
+            code == 0 && text.contains("speaker geometry: custom"),
+            "{text}"
+        );
+    }
+    let (code, _) = run(
+        &exe,
+        &[args.as_slice(), &["--speaker-geometry", "apple"]].concat(),
+    );
+    assert_ne!(code, 0);
+    let mut invalid = args;
+    invalid[6] = "5.1";
+    let (code, text) = run(&exe, &invalid);
+    assert!(
+        code != 0 && text.contains("cannot be used with output layout"),
+        "{text}"
+    );
+    std::fs::remove_file(&path).unwrap();
+    let (code, text) = run(&exe, &args);
+    assert!(
+        code != 0 && text.contains("Cannot read speaker geometry"),
+        "{text}"
+    );
+}

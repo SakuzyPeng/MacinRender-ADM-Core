@@ -114,7 +114,7 @@ impl Pan {
 }
 
 pub struct Renderer {
-    layout: &'static Layout,
+    layout: Layout,
     spread: bool,
     split_power: bool,
     smoothing_frames: u32,
@@ -151,13 +151,13 @@ impl Renderer {
     pub fn new(config: &Config) -> Result<Self, Error> {
         let layout = std::str::from_utf8(config.layout_id)
             .ok()
-            .and_then(|id| layouts::find(id, config.geometry))
+            .and_then(|id| layouts::find(id, &config.geometry))
             .ok_or_else(|| error(2, layout_text(config.layout_id)))?;
         if layout.speakers.is_empty() {
             return Err(error(2, "live VBAP output layout has no speakers"));
         }
         Ok(Self {
-            layout,
+            layout: layout.clone(),
             spread: !is_2d(layout) && config.spread,
             split_power: config.split_power,
             smoothing_frames: config.smoothing_frames,

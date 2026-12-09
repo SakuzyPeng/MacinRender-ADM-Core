@@ -28,6 +28,7 @@ use mradm_ffi::api::scene_stream::{EngineSceneStream, create_stream};
 use mradm_render::live;
 use mradm_render::room_runtime::{self, SourcePosition, Status as RoomStatus};
 use mradm_render::routing::Error as EngineError;
+use mradm_scene::layouts::Geometry;
 #[cfg(test)]
 use std::ffi::CStr;
 use std::ffi::{c_char, c_void};
@@ -576,7 +577,7 @@ struct Renderer {
     selection: i32,
     layout: Vec<u8>,
     sofa: Vec<u8>,
-    apple_geometry: bool,
+    geometry: Geometry,
     speaker_spread: u32,
     binaural_spread: u32,
     split_power: bool,
@@ -663,7 +664,11 @@ unsafe fn renderer_config(
             layout
         }])?,
         sofa: concat(&[sofa])?,
-        apple_geometry: input.speaker_geometry == 1,
+        geometry: if input.speaker_geometry == 1 {
+            Geometry::Apple
+        } else {
+            Geometry::Standard
+        },
         speaker_spread: input.speaker_spread_mode as u32,
         binaural_spread: input.binaural_spread_mode as u32,
         split_power: input.lfe_routing_mode == 1,
@@ -676,6 +681,24 @@ unsafe fn renderer_config(
 }
 
 impl Renderer {
+    unsafe fn apply_geometry(&mut self, json: *const c_char) -> Result<(), Failure> {
+        if json.is_null() {
+            return Ok(());
+        }
+        if self.geometry != Geometry::Standard {
+            return Err(invalid(
+                1,
+                "Choose either custom or preset speaker geometry",
+            ));
+        }
+        self.geometry = mradm_engine::speaker_geometry::parse(unsafe { c_str(json) })
+            .map_err(|e| invalid(e.code, &e.message))?;
+        if let Some(id) = mradm_engine::request::canonical_layout(&self.layout) {
+            self.layout = id.as_bytes().to_vec();
+        }
+        Ok(())
+    }
+
     /// The SOFA path as `std::filesystem::path` held it: UTF-8 from the caller's narrow path.
     /// `None` where the C++ conversion threw.
     fn convert_sofa(&mut self) -> Option<()> {
@@ -697,7 +720,7 @@ impl Renderer {
         Ok(RendererConfig {
             selection,
             layout_id: &self.layout,
-            apple_geometry: self.apple_geometry,
+            geometry: self.geometry.clone(),
             speaker_spread,
             binaural_spread,
             split_power: self.split_power,
@@ -902,6 +925,48 @@ pub unsafe extern "C" fn adm_create_scene_stream_with_room_quality(
     screen_json: *const c_char,
     out: *mut *mut adm_scene_stream_t,
 ) -> i32 {
+    unsafe {
+        create_with_config(
+            context,
+            config,
+            room,
+            quality,
+            screen_json,
+            ptr::null(),
+            out,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adm_create_scene_stream_with_speaker_geometry(
+    context: *mut adm_context_t,
+    config: *const adm_scene_stream_config_t,
+    json: *const c_char,
+    out: *mut *mut adm_scene_stream_t,
+) -> i32 {
+    unsafe {
+        create_with_config(
+            context,
+            config,
+            ptr::null(),
+            ROOM_QUALITY_EXACT,
+            ptr::null(),
+            json,
+            out,
+        )
+    }
+}
+
+unsafe fn create_with_config(
+    context: *mut adm_context_t,
+    config: *const adm_scene_stream_config_t,
+    room: *const adm_room_config_t,
+    quality: i32,
+    screen_json: *const c_char,
+    geometry_json: *const c_char,
+    out: *mut *mut adm_scene_stream_t,
+) -> i32 {
     if let Some(out) = unsafe { out.as_mut() } {
         *out = ptr::null_mut();
     }
@@ -918,7 +983,7 @@ pub unsafe extern "C" fn adm_create_scene_stream_with_room_quality(
     }
     let result = guard::guard(Err(Failure::Exception), || unsafe {
         error::clear(context);
-        create(config, room, quality, screen_json, out)
+        create(config, room, quality, screen_json, geometry_json, out)
     });
     match result {
         Ok(code) => code,
@@ -937,10 +1002,14 @@ unsafe fn create(
     room: *const adm_room_config_t,
     quality: i32,
     screen_json: *const c_char,
+    geometry_json: *const c_char,
     out: *mut *mut adm_scene_stream_t,
 ) -> Result<i32, Failure> {
     let input = unsafe { config.read_unaligned() };
     let mut renderer = unsafe { renderer_config(&input.rendering, input.input_sample_rate)? };
+    unsafe {
+        renderer.apply_geometry(geometry_json)?;
+    }
     if renderer.convert_sofa().is_none() {
         // The C++ `std::filesystem::path` threw: its catch stored the exception's text.
         let reason: &[u8] = if cfg!(windows) {
@@ -1414,8 +1483,12 @@ pub unsafe extern "C" fn adm_scene_stream_get_status(
 unsafe fn switch_backend(
     s: &adm_scene_stream_t,
     config: *const adm_scene_renderer_config_t,
+    geometry_json: *const c_char,
 ) -> Result<(), Failure> {
     let mut renderer = unsafe { renderer_config(config, s.input_rate)? };
+    unsafe {
+        renderer.apply_geometry(geometry_json)?;
+    }
     renderer.convert_sofa().ok_or(Failure::Exception)?;
     s.stream()
         .switch_backend(&renderer.config(true)?)
@@ -1433,7 +1506,7 @@ pub unsafe extern "C" fn adm_scene_stream_switch_backend(
     s.call(
         "unexpected exception while switching live Scene backend",
         || {
-            unsafe { switch_backend(s, config)? };
+            unsafe { switch_backend(s, config, ptr::null())? };
             Ok(OK)
         },
     )
@@ -1468,6 +1541,23 @@ pub unsafe extern "C" fn adm_scene_stream_switch_backend_ex(
     config: *const adm_scene_renderer_config_t,
     out_error: *mut *mut c_char,
 ) -> i32 {
+    unsafe {
+        adm_scene_stream_switch_backend_with_speaker_geometry(
+            stream,
+            config,
+            ptr::null(),
+            out_error,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adm_scene_stream_switch_backend_with_speaker_geometry(
+    stream: *const adm_scene_stream_t,
+    config: *const adm_scene_renderer_config_t,
+    json: *const c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
     if out_error.is_null() {
         return INVALID_ARGUMENT;
     }
@@ -1475,7 +1565,7 @@ pub unsafe extern "C" fn adm_scene_stream_switch_backend_ex(
     let Some(s) = (unsafe { stream_ref(stream) }) else {
         return INVALID_ARGUMENT;
     };
-    guard::code(|| match unsafe { switch_backend(s, config) } {
+    guard::code(|| match unsafe { switch_backend(s, config, json) } {
         Ok(()) => OK,
         Err(Failure::Error(e)) => match unsafe { owned(&e.message, out_error) } {
             Ok(()) => error::map(e.code),

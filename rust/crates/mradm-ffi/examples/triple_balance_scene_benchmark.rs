@@ -158,7 +158,7 @@ fn renderer_config(layout: &str, sink: bool) -> renderer::Config<'_> {
     renderer::Config {
         selection: Selection::TripleBalance,
         layout_id: layout.as_bytes(),
-        apple_geometry: false,
+        geometry: Default::default(),
         speaker_spread: SpeakerSpread::Automatic,
         binaural_spread: BinauralSpreadMode::Automatic,
         split_power: false,

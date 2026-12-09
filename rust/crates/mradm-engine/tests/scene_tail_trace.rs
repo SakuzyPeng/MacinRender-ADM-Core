@@ -28,7 +28,7 @@ fn replay(trace: &Path, selection: Selection, layout: &'static [u8]) -> PathBuf 
     let renderer = renderer::Config {
         selection,
         layout_id: layout,
-        apple_geometry: false,
+        geometry: Default::default(),
         speaker_spread: SpeakerSpread::Automatic,
         binaural_spread: BinauralSpreadMode::Automatic,
         split_power: false,

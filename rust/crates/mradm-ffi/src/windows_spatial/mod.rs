@@ -166,7 +166,7 @@ impl Device {
                 "system-spatial",
             ));
         }
-        let bed = Bed::new(&self.layout, channels, self.geometry)?;
+        let bed = Bed::new(&self.layout, channels, self.geometry.clone())?;
         let wake = Arc::new(Wake::new()?);
         let (ready, result) = mpsc::channel();
         let pull = ThreadPull(pull);

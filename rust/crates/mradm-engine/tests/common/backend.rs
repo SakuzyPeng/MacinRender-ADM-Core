@@ -138,7 +138,7 @@ pub fn request<'a>(kind: Kind, layout: &'a [u8], input: &'a [u8]) -> backend::Re
     backend::Request {
         kind,
         layout_id: layout,
-        apple_geometry: false,
+        geometry: Default::default(),
         routing: Routing::Automatic,
         matrix: None,
         speaker_spread: SpeakerSpread::Automatic,

@@ -75,7 +75,7 @@ fn public_layouts_match_the_object_routing_plans() {
         (Geometry::Standard, -0.939693),
         (Geometry::Apple, -0.866025),
     ] {
-        let bed = Bed::new("9.1.6", 16, geometry).unwrap();
+        let bed = Bed::new("9.1.6", 16, geometry.clone()).unwrap();
         let [lx, ly, lz] = bed.routes[8].position.unwrap();
         let [rx, ry, rz] = bed.routes[9].position.unwrap();
         assert!((lx - left_x).abs() < 1e-5 && lz < 0.0);
@@ -90,7 +90,7 @@ fn dynamic_22_2_objects_use_the_selected_height_geometry() {
         (Geometry::Standard, [-0.612_372_4, -0.5, -0.612_372_4]),
         (Geometry::Apple, [-0.683_012_7, -0.258_819_04, -0.683_012_7]),
     ] {
-        let bed = Bed::new("9+10+3", 24, geometry).unwrap();
+        let bed = Bed::new("9+10+3", 24, geometry.clone()).unwrap();
         for (speaker, slot, expected) in
             [("T+000", 14, [0.0, 1.0, 0.0]), ("B+045", 21, bottom_left)]
         {

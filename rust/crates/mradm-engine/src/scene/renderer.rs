@@ -125,7 +125,7 @@ impl Renderer {
 pub struct Config<'a> {
     pub selection: Selection,
     pub layout_id: &'a [u8],
-    pub apple_geometry: bool,
+    pub geometry: Geometry,
     pub speaker_spread: SpeakerSpread,
     pub binaural_spread: BinauralSpreadMode,
     pub split_power: bool,
@@ -160,16 +160,14 @@ fn without_context(mut e: Error) -> Error {
 
 /// Creates the renderer of `config.selection`.
 pub fn create(config: &Config, host: &dyn Host) -> Result<Created, Error> {
+    crate::speaker_geometry::validate(&config.geometry, config.selection, config.layout_id)
+        .map_err(|e| error(e.code, e.message, e.context))?;
     let renderer = match config.selection {
         Selection::RoomBinaural => return room(config, host),
         Selection::Saf => Renderer::Vbap(Box::new(
             live_vbap::Renderer::new(&live_vbap::Config {
                 layout_id: config.layout_id,
-                geometry: if config.apple_geometry {
-                    Geometry::Apple
-                } else {
-                    Geometry::Standard
-                },
+                geometry: config.geometry.clone(),
                 spread: config.speaker_spread != SpeakerSpread::None,
                 split_power: config.split_power,
                 smoothing_frames: config.smoothing_frames,
@@ -180,7 +178,7 @@ pub fn create(config: &Config, host: &dyn Host) -> Result<Created, Error> {
         Selection::TripleBalance => Renderer::TripleBalance(Box::new(
             live_triple_balance::Renderer::new(&live_triple_balance::Config {
                 layout_id: config.layout_id,
-                standard_geometry: !config.apple_geometry,
+                standard_geometry: config.geometry == Geometry::Standard,
                 spread: match config.speaker_spread {
                     SpeakerSpread::None => live_triple_balance::Spread::None,
                     SpeakerSpread::Mdap => live_triple_balance::Spread::Mdap,

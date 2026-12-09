@@ -68,7 +68,7 @@ fn labels(v: &Value) -> Vec<&[u8]> {
 fn targets(case: &Value) -> Option<Vec<Target<'_>>> {
     let map = case.as_object().unwrap();
     if let Some(index) = map.get("layout") {
-        let layout = layouts(Geometry::Standard).get(index.as_f64().unwrap() as usize)?;
+        let layout = layouts(&Geometry::Standard).get(index.as_f64().unwrap() as usize)?;
         return Some(
             layout
                 .speakers

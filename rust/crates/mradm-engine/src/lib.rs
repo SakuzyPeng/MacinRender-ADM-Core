@@ -22,5 +22,6 @@ pub mod request;
 mod ring;
 pub mod scene;
 pub mod scene_json;
+pub mod speaker_geometry;
 pub mod stream;
 pub mod tables;

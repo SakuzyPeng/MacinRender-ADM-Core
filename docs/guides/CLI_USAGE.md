@@ -11,6 +11,7 @@
 | `inspect` | 打印 ADM 或自动识别的声道床场景元数据；可写出语义策略模板 |
 | `backends` | 列出可用渲染后端、能力与支持布局 |
 | `layouts` | 查询某输出格式（可按后端过滤）的最终声道顺序 |
+| `speaker-geometry-template <layout>` | 导出已有多声道布局的扬声器坐标 JSON，可编辑后用于渲染 |
 | `input-layouts` | 列出普通多声道输入预设与标签几何 |
 | `formats` | 列出输出容器格式、可用性与约束（声道数、采样率、位深、码率） |
 | `export` | 把应用语义策略后的场景写回新的 ADM BWF（复用源 PCM，不重渲染） |
@@ -164,6 +165,18 @@ EAR / SAF 的输出扬声器几何可用 `--speaker-geometry standard|apple` 切
 没有本项目 `9.1.4` 和内部 speaker-stereo 的对应固定布局，因此这两种组合会明确报 unsupported。
 Apple 后端始终使用 CoreAudio 几何，不受该选项影响；LFE 不参与几何切换。
 
+**按实际摆位渲染。** 对于已有的多声道扬声器布局，可以导出标准坐标模板，按听音位实测方向修改，再交给 EAR 或 SAF VBAP。方位角以正前方为 0°，向左为正，范围为 [−180°, 180°]。仰角向上为正，范围为 [−90°, 90°]。
+
+```sh
+mradm speaker-geometry-template 7.1.4 > speakers.json
+# 编辑 speakers.json 中的 azimuth 和 elevation，然后渲染
+mradm render -i input.wav -o output.wav --renderer saf --output-layout 7.1.4 --speaker-geometry-file speakers.json
+```
+
+[7.1.4 配置示例](../../examples/speaker-geometry-7.1.4.json)只修改前上方的两只音箱。`speakers` 至少保留一项，省略的音箱沿用 `standard` 位置。保留模板的 `schema`、`output_layout` 和各音箱的原始 `label`。布局不匹配、未知或重复标签、LFE、重合方向、越界角度都会报错。不要同时传 `--speaker-geometry` 和 `--speaker-geometry-file`。
+
+桌面端批渲染可在“扬声器几何”旁点 **＋** 选择 JSON 文件，再从下拉框切回预设。坐标只用于渲染，文件的声道数、标签、顺序和 LFE 路由保持不变。此配置不设置距离、补偿延时或电平。Apple 渲染器、双耳、HOA、Triple Balance 和系统空间音频监听不接受此文件。
+
 DirectSpeakers 可用 `--direct-speakers-routing auto|label|position|matrix` 切换。默认 `auto` 在 SAF / Apple
 扬声器上解析为 `label`：先精确
 匹配输出标签，再用共享别名（例如 `L` → `M+030`），命中后 one-hot 直达输出槽位；未命中按坐标
@@ -178,7 +191,6 @@ DirectSpeakers 可用 `--direct-speakers-routing auto|label|position|matrix` 切
 Apple binaural 的 `auto` 仍为 `position`，显式 `label` 返回 unsupported，并拒绝 `matrix`；EAR 只新增
 `matrix`，原有显式 `label` / `position` 仍不支持；SAF binaural 与 HOA 保持 `auto` 原生行为并拒绝所有
 显式模式。本阶段只提供 CLI、C++ 与 C ABI，GUI 控件后置。
-桌面端在 EAR / SAF 扬声器渲染器下提供同一项“扬声器几何”下拉选择，并记住上次选择。
 
 ```bash
 ./build/release/mradm render -i input.wav -o saf_apple_222.wav \
@@ -220,6 +232,7 @@ Apple binaural 的 `auto` 仍为 `position`，显式 `label` 返回 unsupported�
 | `--input-layout auto\|5.1\|5.1.2\|7.1\|5.1.4\|7.1.4\|9.1.4\|9.1.6\|22.2` | 普通 WAVE 输入布局；`auto` 优先 ADM，其次识别 channel mask | `auto` |
 | `--input-channels <csv>` | 自定义普通输入标签，严格按文件声道顺序；与显式 `--input-layout` 二选一 | 关闭 |
 | `--output-layout <layout>` | 输出语义或布局：`binaural`、多声道布局或 `hoa3` | `binaural` |
+| `--speaker-geometry-file <json>` | 使用所选扬声器布局的实测方向（EAR / SAF） | 无 |
 | `--speaker-geometry standard\|apple` | EAR / SAF 输出扬声器坐标；Apple 后端始终使用 CoreAudio 几何 | `standard` |
 | `--direct-speakers-routing auto\|label\|position\|matrix` | DirectSpeakers 原生、标签、位置或自定义标签矩阵路由 | `auto` |
 | `--direct-speakers-matrix <path>` | `matrix` 模式所需的严格 v1 稀疏矩阵 JSON | 关闭 |

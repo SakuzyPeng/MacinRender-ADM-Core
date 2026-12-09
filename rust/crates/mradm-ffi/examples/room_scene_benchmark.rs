@@ -108,7 +108,7 @@ impl Room {
         Ok(renderer::Config {
             selection: Selection::RoomBinaural,
             layout_id: b"binaural",
-            apple_geometry: false,
+            geometry: Default::default(),
             speaker_spread: SpeakerSpread::Automatic,
             binaural_spread: BinauralSpreadMode::None,
             split_power: false,

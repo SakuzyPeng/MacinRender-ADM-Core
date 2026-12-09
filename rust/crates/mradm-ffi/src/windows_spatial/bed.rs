@@ -76,7 +76,7 @@ impl Bed {
                 format!("layout={id} channels={channels}"),
             ));
         }
-        let speakers = layouts::find(id, geometry)
+        let speakers = layouts::find(id, &geometry)
             .filter(|l| l.speakers.len() == layout.channels.len())
             .ok_or_else(|| {
                 Error::new(

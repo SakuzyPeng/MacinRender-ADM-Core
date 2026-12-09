@@ -18,7 +18,7 @@ fn stream() -> Arc<Stream> {
             &renderer::Config {
                 selection: Selection::Saf,
                 layout_id: b"0+2+0",
-                apple_geometry: false,
+                geometry: Default::default(),
                 speaker_spread: SpeakerSpread::Automatic,
                 binaural_spread: BinauralSpreadMode::Automatic,
                 split_power: false,

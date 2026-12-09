@@ -36,7 +36,7 @@ fn element(id: u64, role: Role, label: &'static str) -> Element<'static> {
 }
 
 fn channel(layout: &str, label: &str) -> usize {
-    layouts::find(layout, Geometry::Standard)
+    layouts::find(layout, &Geometry::Standard)
         .unwrap()
         .speakers
         .iter()
@@ -614,7 +614,7 @@ fn lfe_elements_follow_the_output_lfe_channels() {
 }
 
 fn directions(layout: &str) -> Vec<f32> {
-    layouts::find(layout, Geometry::Standard)
+    layouts::find(layout, &Geometry::Standard)
         .unwrap()
         .speakers
         .iter()
@@ -634,7 +634,7 @@ fn sources(panner: &Panner, sources: &[PannerSource], spread: bool, sum: bool) -
 
 fn scatter(layout: &str, table: &[f32]) -> Vec<f32> {
     let mut panned = table.iter();
-    layouts::find(layout, Geometry::Standard)
+    layouts::find(layout, &Geometry::Standard)
         .unwrap()
         .speakers
         .iter()
@@ -652,7 +652,7 @@ fn scatter(layout: &str, table: &[f32]) -> Vec<f32> {
 fn objects_pan_after_channel_lock_and_divergence() {
     let layout = "4+5+0";
     let channels = 10;
-    let speakers: Vec<SceneSpeaker> = layouts::find(layout, Geometry::Standard)
+    let speakers: Vec<SceneSpeaker> = layouts::find(layout, &Geometry::Standard)
         .unwrap()
         .speakers
         .iter()

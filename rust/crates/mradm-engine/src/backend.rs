@@ -130,7 +130,7 @@ pub struct RoomRequest<'a> {
 pub struct Request<'a> {
     pub kind: Kind,
     pub layout_id: &'a [u8],
-    pub apple_geometry: bool,
+    pub geometry: Geometry,
     pub routing: Routing,
     /// The parsed DirectSpeakers matrix, when the request has one.
     pub matrix: Option<&'a [MatrixRoute<'a>]>,
@@ -289,33 +289,24 @@ fn with_kernel(
     prepared
 }
 
-fn geometry_name(apple: bool) -> &'static str {
-    if apple { "apple" } else { "standard" }
-}
-
 fn prepare_vbap(scene: &RenderScene, r: &Request, lines: &mut Lines) -> Result<Prepared, Error> {
-    let geometry = if r.apple_geometry {
-        Geometry::Apple
-    } else {
-        Geometry::Standard
-    };
-    let Some(layout) = layouts::layouts(geometry)
-        .iter()
-        .find(|l| l.id.as_bytes() == r.layout_id)
+    let Some(layout) = std::str::from_utf8(r.layout_id)
+        .ok()
+        .and_then(|id| layouts::find(id, &r.geometry))
     else {
         return Err(Error::new(
             code::UNSUPPORTED,
             format!(
                 "unsupported VBAP output layout '{}' for speaker geometry '{}'",
                 text(r.layout_id),
-                geometry_name(r.apple_geometry)
+                r.geometry.name()
             ),
             "",
         ));
     };
     lines.push(
         Level::Info,
-        format!("speaker geometry: {}", geometry_name(r.apple_geometry)),
+        format!("speaker geometry: {}", r.geometry.name()),
     );
     let routing = match r.routing {
         Routing::Automatic | Routing::Label => vbap::Routing::Label,
@@ -391,11 +382,7 @@ fn prepare_ear(scene: &RenderScene, r: &Request, lines: &mut Lines) -> Result<Pr
     let request = ear::Request {
         scene,
         layout_id: r.layout_id,
-        geometry: if r.apple_geometry {
-            Geometry::Apple
-        } else {
-            Geometry::Standard
-        },
+        geometry: r.geometry.clone(),
         matrix_routing,
         matrix: r.matrix,
         input_path: r.input_path,
@@ -437,7 +424,7 @@ fn prepare_triple_balance(
         },
         spread,
         split_power: r.split_power,
-        standard_geometry: !r.apple_geometry,
+        standard_geometry: r.geometry == Geometry::Standard,
         smoothing_frames: r.smoothing_frames,
         routing: match r.routing {
             Routing::Automatic => triple_balance::Routing::Automatic,

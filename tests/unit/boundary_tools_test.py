@@ -430,7 +430,8 @@ class CommandTableTests(unittest.TestCase):
     def test_table_covers_every_subcommand(self):
         table = cli.load_table()
         first = {row['args'][0] for row in table['commands'] if row['args']}
-        public = {'render', 'inspect', 'backends', 'layouts', 'input-layouts', 'formats', 'export', 'room-check'}
+        public = {'render', 'inspect', 'backends', 'layouts', 'input-layouts', 'formats', 'export', 'room-check',
+                  'speaker-geometry-template'}
         self.assertLessEqual(public | {'__apac-encode'}, first)
         # The subcommands of the Rust command line's option table.
         declared = set(re.findall(r'Sub \{\s*name: "([^"]+)"', (ROOT / 'rust/crates/mradm-cli/src/args.rs').read_text(

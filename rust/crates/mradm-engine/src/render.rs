@@ -126,7 +126,7 @@ pub struct Request {
     pub capture_semantic_report: bool,
     pub default_interp_ms: u32,
     pub object_smoothing_frames: u32,
-    pub apple_geometry: bool,
+    pub geometry: mradm_scene::layouts::Geometry,
     pub routing: u32,
     pub speaker_spread: u32,
     pub triple_balance_mode: u32,
@@ -884,7 +884,7 @@ pub(crate) fn backend_request<'a>(
     backend::Request {
         kind,
         layout_id: layout.as_bytes(),
-        apple_geometry: r.apple_geometry,
+        geometry: r.geometry.clone(),
         routing: match r.routing {
             1 => Routing::Label,
             2 => Routing::Position,
@@ -1550,6 +1550,13 @@ impl Render {
         self.sel = resolved.selected;
         self.backend = resolved.backend;
         self.layout = resolved.effective_output_layout;
+        if let Err(e) = crate::speaker_geometry::validate(
+            &self.r.geometry,
+            self.backend,
+            self.layout.as_bytes(),
+        ) {
+            return self.fail(e, Level::Error);
+        }
         let routing = DsRouting::from_u32(self.r.routing).unwrap_or(DsRouting::Automatic);
         if let Err(e) =
             request::validate_direct_speakers_routing(self.backend, &self.layout, routing)

@@ -244,7 +244,7 @@ impl SessionHost for ShellHost {
         let (kind, layout, geometry, id) = device_choice(
             choice.system_spatial && devices.system_spatial(),
             &r.output_layout,
-            r.apple_geometry,
+            r.geometry == mradm_scene::layouts::Geometry::Apple,
             device_id,
         );
         let device = devices.open(kind, &layout, geometry, id);

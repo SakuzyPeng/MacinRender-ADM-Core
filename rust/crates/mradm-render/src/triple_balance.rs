@@ -1280,7 +1280,7 @@ fn prepare_copy(
 ) -> Result<Prepared, Error> {
     validate(view, r, objects)?;
     let layout_id = std::str::from_utf8(r.layout_id).unwrap_or("");
-    let Some(spec) = layouts::find(layout_id, layouts::Geometry::Standard) else {
+    let Some(spec) = layouts::find(layout_id, &layouts::Geometry::Standard) else {
         return Err(unsupported(
             "unsupported Triple Balance output layout",
             r.layout_id,

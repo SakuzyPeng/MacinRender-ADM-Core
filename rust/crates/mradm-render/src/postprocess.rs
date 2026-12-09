@@ -473,7 +473,7 @@ fn adm(
     })
 }
 fn direct_speakers(id: &str) -> std::result::Result<Layout, String> {
-    let layout = mradm_scene::layouts::find(id, mradm_scene::layouts::Geometry::Standard)
+    let layout = mradm_scene::layouts::find(id, &mradm_scene::layouts::Geometry::Standard)
         .ok_or_else(|| format!("speaker layout '{id}' is unavailable"))?;
     let speakers: Vec<_> = layout
         .speakers

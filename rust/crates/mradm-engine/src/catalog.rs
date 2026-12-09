@@ -143,7 +143,7 @@ pub fn ear() -> Backend {
         supports_object_divergence: true,
         supports_diffuse: true,
         supports_render_window: true,
-        layouts: layouts::layouts(Geometry::Standard)
+        layouts: layouts::layouts(&Geometry::Standard)
             .iter()
             .map(|l| speaker_layout(l.id, l.display_name, &l.speakers, |_| true))
             .collect(),
@@ -162,7 +162,7 @@ pub fn vbap() -> Backend {
         supports_channel_lock: true,
         supports_object_divergence: true,
         supports_render_window: true,
-        layouts: layouts::layouts(Geometry::Standard)
+        layouts: layouts::layouts(&Geometry::Standard)
             .iter()
             .map(|l| speaker_layout(l.id, l.display_name, &l.speakers, |is_3d| is_3d))
             .collect(),

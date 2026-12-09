@@ -24,7 +24,7 @@ public enum LogKind
 }
 
 /// <summary>批渲染扬声器几何下拉项；Label 使用标准专名，中英文界面一致。</summary>
-public sealed record SpeakerGeometryOption(string Label, AdmSpeakerGeometry Geometry);
+public sealed record SpeakerGeometryOption(string Label, AdmSpeakerGeometry Geometry, string? FilePath = null);
 
 /// <summary>队列中的一个待渲染文件。</summary>
 public partial class RenderFileItem : ObservableObject

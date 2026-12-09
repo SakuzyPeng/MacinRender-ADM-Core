@@ -9,6 +9,7 @@
 mod common;
 use common::render::*;
 use mradm_engine::request::{DsRouting, Selection};
+use mradm_scene::layouts::Geometry;
 use mradm_testkit::adm::*;
 
 const LFE1: usize = 3;
@@ -214,7 +215,7 @@ fn direct_speakers_labels_route_one_hot() {
 fn direct_speakers_routing_modes_on_22_2() {
     let apple = |mode: DsRouting| {
         move |r: &mut mradm_engine::render::Request| {
-            r.apple_geometry = true;
+            r.geometry = mradm_scene::layouts::Geometry::Apple;
             r.routing = mode as u32;
             r.peak_limit = false;
         }
@@ -434,7 +435,11 @@ fn apple_geometry_changes_the_gains() {
             1000,
         );
         let mut r = vbap(&dir, &input, "2+5+0");
-        r.apple_geometry = apple;
+        r.geometry = if apple {
+            Geometry::Apple
+        } else {
+            Geometry::Standard
+        };
         render(r).1.sums()
     };
     let (standard, apple) = (sums(false), sums(true));
@@ -597,7 +602,7 @@ fn a_missing_input_fails_at_import() {
 #[test]
 fn a_rear_label_without_coordinates_stays_behind() {
     let (run, s) = speaker_render("M+135", None, "0+5+0", |r| {
-        r.apple_geometry = true;
+        r.geometry = mradm_scene::layouts::Geometry::Apple;
         r.routing = DsRouting::Label as u32;
     });
     assert!(s[4] > s[0] + s[1] + s[2], "{s:?}");

@@ -1,0 +1,8 @@
+{
+  "schema": "mradm.speaker-geometry.v1",
+  "output_layout": "7.1.4",
+  "speakers": [
+    { "label": "U+045", "azimuth": 48, "elevation": 42 },
+    { "label": "U-045", "azimuth": -46, "elevation": 40 }
+  ]
+}

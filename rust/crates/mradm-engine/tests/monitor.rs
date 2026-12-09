@@ -15,6 +15,7 @@ use std::sync::Arc;
 mod common;
 use common::backend::TestHost;
 use common::field;
+use mradm_scene::layouts::Geometry;
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/monitor-v1")
@@ -94,7 +95,11 @@ fn request(case: &Value, input: &str, room: &Arc<loading::Package>) -> Request {
         capture_semantic_report: false,
         default_interp_ms: int(case, "interp", 5),
         object_smoothing_frames: int(case, "smoothing", 0),
-        apple_geometry: flag(case, "apple_geometry"),
+        geometry: if flag(case, "apple_geometry") {
+            Geometry::Apple
+        } else {
+            Geometry::Standard
+        },
         routing: int(case, "routing", 0),
         speaker_spread: int(case, "speaker_spread", 0),
         triple_balance_mode: u32::from(flag(case, "d")),

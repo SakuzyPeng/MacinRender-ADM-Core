@@ -43,7 +43,7 @@ impl Case<'_> {
             &Request {
                 scene,
                 layout_id: self.layout.as_bytes(),
-                geometry: self.geometry,
+                geometry: self.geometry.clone(),
                 matrix_routing: self.matrix.is_some(),
                 matrix: self.matrix,
                 input_path: b"input.wav",

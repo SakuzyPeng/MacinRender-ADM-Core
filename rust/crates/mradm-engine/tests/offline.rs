@@ -98,7 +98,7 @@ fn backend_checks_and_logs_follow_the_cpp_shells() {
         )
     );
     let mut apple = request(Kind::Vbap, b"nope", input);
-    apple.apple_geometry = true;
+    apple.geometry = mradm_scene::layouts::Geometry::Apple;
     assert_eq!(
         rejection(&scene, &apple).1.message,
         "unsupported VBAP output layout 'nope' for speaker geometry 'apple'"

@@ -56,7 +56,7 @@ pub fn input_layouts() -> &'static [InputLayout] {
         PRESETS
             .iter()
             .filter_map(|&(id, internal_id, wave_channel_mask)| {
-                let source = find(internal_id, Geometry::Standard)?;
+                let source = find(internal_id, &Geometry::Standard)?;
                 let mut channels: Vec<InputChannel> = source
                     .speakers
                     .iter()
@@ -107,7 +107,7 @@ pub fn channel_catalog() -> &'static [InputChannel] {
     static CATALOG: OnceLock<Vec<InputChannel>> = OnceLock::new();
     CATALOG.get_or_init(|| {
         let mut catalog: Vec<InputChannel> = Vec::new();
-        for layout in layouts(Geometry::Standard) {
+        for layout in layouts(&Geometry::Standard) {
             if layout.id == "0+2+0" {
                 continue;
             }

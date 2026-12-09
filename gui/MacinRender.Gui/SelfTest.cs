@@ -242,11 +242,36 @@ internal static class SelfTest
                 Console.Error.WriteLine("[失败] 扬声器几何 GUI 映射与 C ABI v1.31 契约不一致");
                 return 13;
             }
-            Console.WriteLine("扬声器几何:standard/apple P/Invoke OK");
+            var profile = Path.GetTempFileName();
+            try
+            {
+                var geometrySettings = new RenderSettings { Layout = "5.1", SpeakerGeometryFile = profile };
+                File.WriteAllText(profile, """
+                    {"schema":"mradm.speaker-geometry.v1","output_layout":"5.1",
+                     "speakers":[{"label":"M+030","azimuth":35,"elevation":0}]}
+                    """);
+                if (AdmRenderService.ApplySettings(geometryOpts, geometrySettings) is { } failure)
+                {
+                    Console.Error.WriteLine(failure.Message);
+                    return 13;
+                }
+                File.WriteAllText(profile, "{}");
+                if (AdmRenderService.ApplySettings(geometryOpts, geometrySettings) is not
+                    { Code: AdmErrorCode.InvalidArgument, Message.Length: > 0 })
+                {
+                    Console.Error.WriteLine("[失败] GUI 未报告扬声器坐标文件错误");
+                    return 13;
+                }
+            }
+            finally
+            {
+                File.Delete(profile);
+            }
+            Console.WriteLine("扬声器几何 standard / apple / JSON 均已验证");
         }
         catch (EntryPointNotFoundException ex)
         {
-            Console.Error.WriteLine($"[失败] libmradm_capi 缺少 v1.31 扬声器几何入口: {ex.Message}");
+            Console.Error.WriteLine($"[失败] libmradm_capi 缺少扬声器几何入口: {ex.Message}");
             return 13;
         }
 

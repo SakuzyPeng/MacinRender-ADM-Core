@@ -119,7 +119,10 @@ public sealed class AdmRenderService
             return Fail(AdmErrorCode.Internal, Localizer.Instance["ErrorCreateRenderOptions"]);
         }
 
-        ApplySettings(opts, s);
+        if (ApplySettings(opts, s) is { } failure)
+        {
+            return Fail(failure.Code, failure.Message);
+        }
 
         using var token = NativeMethods.adm_create_cancel_token();
         if (!token.IsInvalid)
@@ -180,12 +183,34 @@ public sealed class AdmRenderService
 
     // Shared option-builder, also reused by MonitorService (only renderer / layout / sofa /
     // semantic-policy are relevant to monitoring; the encode-only setters are harmless no-ops).
-    internal static void ApplySettings(AdmRenderOptionsHandle opts, RenderSettings s)
+    internal static (AdmErrorCode Code, string Message)? ApplySettings(AdmRenderOptionsHandle opts, RenderSettings s)
     {
         NativeMethods.adm_render_options_set_renderer(opts, s.Renderer);
         NativeMethods.adm_render_options_set_output_layout(opts, s.Layout);
         NativeMethods.adm_render_options_set_monitor_system_spatial(opts, s.MonitorSystemSpatial ? 1 : 0);
-        NativeMethods.adm_render_options_set_speaker_geometry(opts, s.SpeakerGeometry);
+        if (s.SpeakerGeometryFile is { } file)
+        {
+            if (NativeMethods.adm_api_version_minor() < 54)
+            {
+                return (AdmErrorCode.Unsupported, Localizer.Instance["SpeakerGeometryVersion"]);
+            }
+            var rc = NativeMethods.adm_render_options_set_speaker_geometry_file(opts, file, out var error);
+            try
+            {
+                if (rc != AdmErrorCode.Ok)
+                {
+                    return (rc, PtrToString(error) ?? Localizer.Instance.Format("ErrorRenderFailed", rc));
+                }
+            }
+            finally
+            {
+                NativeMethods.adm_free_string(error);
+            }
+        }
+        else
+        {
+            NativeMethods.adm_render_options_set_speaker_geometry(opts, s.SpeakerGeometry);
+        }
         // Older cores have only Standard mode and do not export this additive setter.
         if (s.TripleBalanceMode != AdmTripleBalanceMode.Standard)
         {
@@ -227,6 +252,7 @@ public sealed class AdmRenderService
         {
             NativeMethods.adm_render_options_set_semantic_policy_json(opts, s.SemanticPolicyJson);
         }
+        return null;
     }
 
     private static RenderOutcome BuildOutcome(AdmErrorCode rc, AdmRenderResultHandle result)

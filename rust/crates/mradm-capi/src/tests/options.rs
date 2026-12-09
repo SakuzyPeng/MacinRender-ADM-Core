@@ -15,7 +15,7 @@ fn the_version_is_the_header_version() {
             adm_api_version_minor(),
             adm_api_version_patch()
         ),
-        (1, 53, 0)
+        (1, 54, 0)
     );
 }
 
@@ -295,5 +295,58 @@ fn cancel_tokens_survive_null_and_repetition() {
         adm_render_options_set_cancel_token(options.0, ptr::null_mut());
         drop(options);
         adm_destroy_cancel_token(token);
+    }
+}
+
+#[test]
+fn custom_speaker_geometry_is_snapshot_owned_and_failure_preserves_it() {
+    use mradm_scene::layouts::Geometry;
+    let o = Options::new();
+    let dir = Dir::new("geometry");
+    let file = dir.file("positions.json");
+    let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+    let snapshot =
+        |o: &adm_render_options_t| o.engine_request(b"in.wav", None).unwrap().unwrap().geometry;
+    let mut err = ptr::null_mut();
+    unsafe {
+        let json = mradm_engine::speaker_geometry::template("7.1.4").unwrap();
+        std::fs::write(&file, &json).unwrap();
+        assert_eq!(
+            adm_render_options_set_speaker_geometry_file(o.0, path.as_ptr(), &mut err),
+            OK
+        );
+        std::fs::remove_file(file).unwrap();
+        let previous = snapshot(&*o.0);
+        assert!(matches!(&previous, Geometry::Custom(layout) if layout.id == "4+7+0"));
+        assert_eq!(
+            adm_render_options_set_speaker_geometry_file(o.0, path.as_ptr(), &mut err),
+            IO
+        );
+        assert!(!err.is_null());
+        crate::string::adm_free_string(err);
+        assert_eq!(
+            adm_render_options_set_speaker_geometry_json(o.0, c"{}".as_ptr(), &mut err),
+            INVALID_ARGUMENT
+        );
+        assert!(text(err).unwrap().contains("schema"));
+        crate::string::adm_free_string(err);
+        assert_eq!(snapshot(&*o.0), previous);
+        let preview = (*o.0).duplicate().unwrap();
+        assert_eq!(adm_render_options_set_speaker_geometry(o.0, 1), OK);
+        assert_eq!(snapshot(&*o.0), Geometry::Apple);
+        assert_eq!(snapshot(&preview), previous);
+        let json = std::ffi::CString::new(json).unwrap();
+        assert_eq!(
+            adm_render_options_set_speaker_geometry_json(o.0, json.as_ptr(), &mut err),
+            OK
+        );
+        assert!(err.is_null());
+        drop(json);
+        assert_eq!(snapshot(&*o.0), previous);
+        assert_eq!(
+            adm_render_options_set_speaker_geometry_json(o.0, ptr::null(), ptr::null_mut()),
+            OK
+        );
+        assert_eq!(snapshot(&*o.0), Geometry::Standard);
     }
 }

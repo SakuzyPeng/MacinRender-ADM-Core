@@ -1,6 +1,6 @@
 //! Loudspeaker layouts shared by the input importer and the renderers.
 //! Moved verbatim from the C++ `render_layouts` table: every coordinate is the same f32 literal.
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Speaker {
@@ -19,10 +19,22 @@ pub struct Layout {
     pub speakers: Vec<Speaker>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Geometry {
+    #[default]
     Standard,
     Apple,
+    Custom(Arc<Layout>),
+}
+
+impl Geometry {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Apple => "apple",
+            Self::Custom(_) => "custom",
+        }
+    }
 }
 
 const fn sp(label: &'static str, azimuth: f32, elevation: f32) -> Speaker {
@@ -305,13 +317,14 @@ fn tables() -> &'static Tables {
     })
 }
 
-pub fn layouts(geometry: Geometry) -> &'static [Layout] {
+pub fn layouts(geometry: &Geometry) -> &[Layout] {
     match geometry {
         Geometry::Standard => &tables().standard,
         Geometry::Apple => &tables().apple,
+        Geometry::Custom(layout) => std::slice::from_ref(layout.as_ref()),
     }
 }
 
-pub fn find(id: &str, geometry: Geometry) -> Option<&'static Layout> {
+pub fn find<'a>(id: &str, geometry: &'a Geometry) -> Option<&'a Layout> {
     layouts(geometry).iter().find(|layout| layout.id == id)
 }

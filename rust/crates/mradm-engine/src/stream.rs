@@ -393,6 +393,18 @@ fn monitor(
         r.internal_allow_speaker_stereo,
         apple,
     )?;
+    crate::speaker_geometry::validate(
+        &r.geometry,
+        resolved.backend,
+        resolved.effective_output_layout.as_bytes(),
+    )?;
+    if system_spatial && matches!(r.geometry, mradm_scene::layouts::Geometry::Custom(_)) {
+        return Err(request::Error::new(
+            code::UNSUPPORTED,
+            "System spatial output uses its own speaker positions",
+            "",
+        ));
+    }
     let routing = DsRouting::from_u32(r.routing).unwrap_or(DsRouting::Automatic);
     request::validate_direct_speakers_routing(
         resolved.backend,

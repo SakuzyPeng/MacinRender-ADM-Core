@@ -61,7 +61,9 @@ public partial class MainWindowViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(SpeakerGeometryApplicable))]
     [NotifyPropertyChangedFor(nameof(TripleBalanceModeApplicable))]
     private BackendDef _selectedBackend = OutputModel.BackendById["ear"];
-    [ObservableProperty] private LayoutDef? _selectedLayout;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SpeakerGeometryApplicable))]
+    private LayoutDef? _selectedLayout;
     [ObservableProperty] private CodecOption? _selectedCodec;
     [ObservableProperty] private ContainerDef? _selectedContainer;
     [ObservableProperty] private SpeakerGeometryOption _selectedSpeakerGeometry = StandardSpeakerGeometry;
@@ -79,7 +81,25 @@ public partial class MainWindowViewModel : ObservableObject
 
     // Auto 的扬声器输出解析为 EAR；CoreAudio 后端固定 Apple 几何，双耳 / HOA 无扬声器几何。
     public bool SpeakerGeometryApplicable =>
+        SelectedLayout is { Channels: > 2 } and not { Id: "hoa3" } &&
         SelectedBackend.Renderer is AdmRenderer.Automatic or AdmRenderer.Ear or AdmRenderer.Saf;
+
+    public void SelectSpeakerGeometryFile(string path)
+    {
+        var previous = SpeakerGeometries.FirstOrDefault(option => option.FilePath is not null);
+        if (previous?.FilePath == path)
+        {
+            SelectedSpeakerGeometry = previous;
+            return;
+        }
+        var option = new SpeakerGeometryOption(Path.GetFileName(path), AdmSpeakerGeometry.Standard, path);
+        SpeakerGeometries.Add(option);
+        SelectedSpeakerGeometry = option;
+        if (previous is not null)
+        {
+            SpeakerGeometries.Remove(previous);
+        }
+    }
 
     public bool TripleBalanceModeApplicable => SelectedBackend.Renderer == AdmRenderer.TripleBalance;
 
@@ -392,6 +412,11 @@ public partial class MainWindowViewModel : ObservableObject
             SelectedSpeakerGeometry = geometryOption;
         }
 
+        if (!string.IsNullOrEmpty(s.SpeakerGeometryFile))
+        {
+            SelectSpeakerGeometryFile(s.SpeakerGeometryFile);
+        }
+
         if (s.Container is not null && Containers.FirstOrDefault(c => c.Id == s.Container) is { } container
             && !ReferenceEquals(container, SelectedContainer))
         {
@@ -426,6 +451,7 @@ public partial class MainWindowViewModel : ObservableObject
             s.Backend = SelectedBackend.Id;
             s.Codec = SelectedCodec?.Def.Id;
             s.Layout = SelectedLayout?.Id;
+            s.SpeakerGeometryFile = SelectedSpeakerGeometry.FilePath;
             s.SpeakerGeometry = SelectedSpeakerGeometry.Geometry.ToString();
             s.TripleBalanceMode = SelectedTripleBalanceMode.Id;
             s.LfeRoutingMode = LfeRoutingMode.ToString();
@@ -682,7 +708,8 @@ public partial class MainWindowViewModel : ObservableObject
             ApacBitrateKbps = apac,
             ApacContainer = apacContainer,
             SofaPath = SofaApplicable ? SofaPath : null, // 仅 SAF 双耳后端传 SOFA
-            SpeakerGeometry = SelectedSpeakerGeometry.Geometry,
+            SpeakerGeometry = SpeakerGeometryApplicable ? SelectedSpeakerGeometry.Geometry : AdmSpeakerGeometry.Standard,
+            SpeakerGeometryFile = SpeakerGeometryApplicable ? SelectedSpeakerGeometry.FilePath : null,
             TripleBalanceMode = TripleBalanceModeApplicable
                 ? SelectedTripleBalanceMode.Mode : AdmTripleBalanceMode.Standard,
             LfeRoutingMode = LfeRoutingMode,

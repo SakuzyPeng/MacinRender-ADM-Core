@@ -250,7 +250,7 @@ pub fn prepare(r: &Request, log: &mut Log) -> Result<Plan, Error> {
     } else {
         std::str::from_utf8(r.layout_id)
             .ok()
-            .and_then(|id| layouts::find(id, Geometry::Apple))
+            .and_then(|id| layouts::find(id, &Geometry::Apple))
     };
     let lock_speakers: Vec<Speaker> = layout.map_or_else(Vec::new, |l| {
         l.speakers

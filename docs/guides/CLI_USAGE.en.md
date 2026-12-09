@@ -12,6 +12,7 @@ and `include/adm/c_api.h` plus [ADR 0007](../adr/0007-c-abi-stability-policy.md)
 | `inspect` | Print ADM or auto-detected channel-bed scene metadata; can write a semantic-policy template |
 | `backends` | List renderer backends, capabilities, and supported layouts |
 | `layouts` | Show the final channel order for an output format, optionally filtered by renderer |
+| `speaker-geometry-template <layout>` | Print an editable JSON template with speaker directions for an existing multichannel layout |
 | `input-layouts` | List ordinary multichannel input presets and label geometry |
 | `formats` | List output container formats with availability and constraints (channels, sample rate, bit depth, bitrate) |
 | `export` | Write a new ADM BWF with semantic-policy overrides applied (source PCM reused, no re-render) |
@@ -155,6 +156,18 @@ profile for project `9.1.4` or internal speaker stereo, so those combinations re
 falling back. The Apple renderer always uses CoreAudio geometry and ignores this option. LFE does not participate in
 the geometry switch.
 
+**Rendering for measured speaker positions.** Export the nominal coordinates for an existing multichannel layout, edit the directions as seen from the listening position, then use the file with EAR or SAF VBAP. Azimuth is 0° straight ahead and positive to the left, within [−180°, 180°]. Elevation is positive upwards, within [−90°, 90°].
+
+```sh
+mradm speaker-geometry-template 7.1.4 > speakers.json
+# Edit azimuth and elevation in speakers.json, then render.
+mradm render -i input.wav -o output.wav --renderer saf --output-layout 7.1.4 --speaker-geometry-file speakers.json
+```
+
+The [7.1.4 example](../../examples/speaker-geometry-7.1.4.json) moves only the two front height speakers. Keep at least one entry in `speakers`. Omitted speakers retain their standard positions. Preserve the template's `schema`, `output_layout`, and speaker labels. The renderer rejects mismatched layouts, unknown or repeated labels, LFE entries, coincident directions and out-of-range angles. The file and preset options are mutually exclusive.
+
+In the desktop batch renderer, use **+** beside **Speaker Geometry** to select the JSON. The dropdown also lets you switch back to a preset. Channel count, labels, order and LFE routing stay unchanged. The file specifies direction only and applies no distance, delay or level compensation. The Apple, binaural, HOA and Triple Balance renderers and system-spatial monitoring do not accept custom geometry.
+
 DirectSpeakers routing is selectable with `--direct-speakers-routing auto|label|position|matrix`. The default `auto`
 resolves to `label` for SAF and Apple loudspeaker output:
 an exact output-label match is attempted first, followed by the shared alias table (for example `L` → `M+030`), and
@@ -171,8 +184,6 @@ route first. Apple binaural keeps `auto=position`, rejects explicit `label`, and
 `matrix`, while its explicit `label` / `position` boundary is unchanged. SAF binaural and HOA retain native `auto`
 behaviour and reject every explicit mode. This phase exposes CLI, C++, and C ABI entry points; GUI controls are
 deferred.
-The desktop app exposes the same Speaker Geometry selector for EAR / SAF loudspeaker rendering and remembers the last
-selection.
 
 ```bash
 ./build/release/mradm render -i input.wav -o saf_apple_222.wav \
@@ -214,6 +225,7 @@ Common differences:
 | `--input-layout auto\|5.1\|5.1.2\|7.1\|5.1.4\|7.1.4\|9.1.4\|9.1.6\|22.2` | Ordinary WAVE input layout; `auto` prefers ADM, then a recognised channel mask | `auto` |
 | `--input-channels <csv>` | Custom ordinary-input labels in exact file-channel order; choose this or an explicit `--input-layout` | Off |
 | `--output-layout <layout>` | Output semantic/layout: `binaural`, a multichannel layout, or `hoa3` | `binaural` |
+| `--speaker-geometry-file <json>` | Measured directions for the selected EAR / SAF speaker layout | none |
 | `--speaker-geometry standard\|apple` | EAR / SAF output-speaker coordinates; the Apple backend always uses CoreAudio geometry | `standard` |
 | `--direct-speakers-routing auto\|label\|position\|matrix` | Native, label, position, or custom label-matrix DirectSpeakers routing | `auto` |
 | `--direct-speakers-matrix <path>` | Strict v1 sparse-matrix JSON required by `matrix` mode | Off |

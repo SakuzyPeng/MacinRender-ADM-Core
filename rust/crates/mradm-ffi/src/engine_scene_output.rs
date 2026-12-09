@@ -65,7 +65,7 @@ impl EngineSceneOutput {
             } else {
                 Geometry::Standard
             };
-            if layouts::find(&layout, geometry)
+            if layouts::find(&layout, &geometry)
                 .is_none_or(|l| l.speakers.len() != channels as usize)
             {
                 return Err(invalid(
@@ -311,7 +311,7 @@ mod tests {
         let renderer = renderer::Config {
             selection: Selection::SafBinaural,
             layout_id: b"binaural",
-            apple_geometry: false,
+            geometry: Default::default(),
             speaker_spread: SpeakerSpread::Automatic,
             binaural_spread: BinauralSpreadMode::Automatic,
             split_power: false,

@@ -246,7 +246,7 @@ pub fn request(input: &Path, output: &Path, renderer: Selection, layout: &str) -
         capture_semantic_report: false,
         default_interp_ms: 5,
         object_smoothing_frames: 0,
-        apple_geometry: false,
+        geometry: Default::default(),
         routing: DsRouting::Automatic as u32,
         speaker_spread: SpeakerSpread::Automatic as u32,
         triple_balance_mode: 0,

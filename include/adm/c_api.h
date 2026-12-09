@@ -21,31 +21,15 @@
  *   adm_inspect_file_json + adm_free_string, adm_capabilities_json,
  *   adm_layouts_json, adm_inspect_file_xml, adm_policy_template_json.
  *
- * v1.2 新增（additive，SOVERSION 不变）：
- *   adm_render_options_set_render_start_sec / adm_render_options_set_render_end_sec.
- *
- * v1.3 新增（additive，SOVERSION 不变）：
- *   adm_render_options_set_final_gain_db.
- *
- * v1.4 新增（additive，SOVERSION 不变）：
- *   adm_cancel_token_t + adm_create_cancel_token / adm_cancel /
- *   adm_reset_cancel_token / adm_destroy_cancel_token,
- *   adm_render_options_set_cancel_token.
- *
- * v1.5 新增（additive，SOVERSION 不变）：
- *   adm_render_options_set_semantic_policy_json,
- *   adm_render_options_set_capture_semantic_report,
+ * v1.2: adm_render_options_set_render_start_sec / adm_render_options_set_render_end_sec.
+ * v1.3: adm_render_options_set_final_gain_db.
+ * v1.4: adm_cancel_token_t + adm_create_cancel_token / adm_cancel / adm_reset_cancel_token /
+ *   adm_destroy_cancel_token, adm_render_options_set_cancel_token.
+ * v1.5: adm_render_options_set_semantic_policy_json, adm_render_options_set_capture_semantic_report,
  *   adm_render_result_semantic_report_json.
- *
- * v1.6 新增（additive，SOVERSION 不变）：
- *   adm_output_formats_json.
- *
- * v1.7 新增（additive，SOVERSION 不变）：
- *   adm_render_stage_t + adm_render_stage_from_string.
- *
- * v1.8 新增（additive，SOVERSION 不变）：
- *   adm_preview_session_t + adm_create_preview_session /
- *   adm_preview_render_window / adm_destroy_preview_session.
+ * v1.6: adm_output_formats_json.
+ * v1.7: adm_render_stage_t + adm_render_stage_from_string.
+ * v1.8: adm_preview_session_t + adm_create_preview_session / adm_preview_render_window / adm_destroy_preview_session.
  *
  * v1.9 新增：adm_apac_container_t + adm_render_options_set_apac_container.
  *
@@ -196,12 +180,13 @@
  * v1.44：Scene stream 支持 Triple Balance，采样精确更新；既有 enum/POD/函数布局不变。
  * v1.45：新增 Triple Balance 模式 setter；D mode 为 48 kHz / 9.1.6、22.2 离线相干尺寸模式。
  * v1.50 新增：左右独立 HpTF 文件/内存配置与双耳状态；共同 auto_trim、完整快照和单一 revision。
+ * v1.54 支持基于实测坐标的扬声器几何。配置文件格式见 CLI_USAGE.md。
  */
 
 /* ── Version macros ──────────────────────────────────────────────────────── */
 
 #define ADM_API_VERSION_MAJOR 1
-#define ADM_API_VERSION_MINOR 53
+#define ADM_API_VERSION_MINOR 54
 #define ADM_API_VERSION_PATCH 0
 #define ADM_API_VERSION ((ADM_API_VERSION_MAJOR * 10000) + (ADM_API_VERSION_MINOR * 100) + ADM_API_VERSION_PATCH)
 
@@ -577,6 +562,14 @@ adm_error_code_t adm_render_options_set_binaural_spread_mode(adm_render_options_
  * always uses its CoreAudio layout geometry. NULL opts is a safe no-op returning OK. */
 adm_error_code_t adm_render_options_set_speaker_geometry(adm_render_options_t* opts,
                                                          adm_speaker_geometry_t geometry) ADM_API_NOEXCEPT;
+/* v1.54: load measured directions for EAR/SAF synchronously from UTF-8 JSON or a UTF-8 path.
+ * NULL source selects standard. On failure the previous geometry stays active. Optional out_error
+ * receives NULL or an owned diagnostic (adm_free_string). See docs/guides/CLI_USAGE.en.md. */
+adm_error_code_t adm_render_options_set_speaker_geometry_json(adm_render_options_t* opts, const char* json,
+                                                              char** out_error) ADM_API_NOEXCEPT;
+adm_error_code_t adm_render_options_set_speaker_geometry_file(adm_render_options_t* opts,
+                                                              const char* path,
+                                                              char** out_error) ADM_API_NOEXCEPT;
 /* v1.32/v1.34. Select DirectSpeakers label, position, or matrix routing. Automatic resolves to
  * label for SAF / Apple speakers and position for Apple binaural. Explicit modes
  * on unsupported backends fail when rendering. NULL opts is a safe no-op. */
@@ -1756,6 +1749,10 @@ static_assert(sizeof(adm_scene_diagnostic_code_t) == sizeof(int));
 adm_error_code_t adm_create_scene_stream(adm_context_t* context,
                                          const adm_scene_stream_config_t* config,
                                          adm_scene_stream_t** out) ADM_API_NOEXCEPT;
+/* v1.54: SAF VBAP with measured directions. Set rendering.speaker_geometry to STANDARD for JSON.
+ * NULL json uses the configured preset. The stream owns its geometry after the call. */
+adm_error_code_t adm_create_scene_stream_with_speaker_geometry(adm_context_t* context,
+    const adm_scene_stream_config_t* config, const char* json, adm_scene_stream_t** out) ADM_API_NOEXCEPT;
 void adm_destroy_scene_stream(adm_scene_stream_t* stream) ADM_API_NOEXCEPT;
 const char* adm_scene_stream_last_error_message(const adm_scene_stream_t* stream) ADM_API_NOEXCEPT;
 adm_error_code_t adm_scene_stream_get_output_format(adm_scene_stream_t* stream,
@@ -1907,6 +1904,9 @@ adm_error_code_t adm_scene_output_get_status(adm_scene_output_t* output,
 adm_error_code_t adm_scene_stream_switch_backend_ex(const adm_scene_stream_t* stream,
                                                     const adm_scene_renderer_config_t* config,
                                                     char** out_error) ADM_API_NOEXCEPT;
+/* As switch_backend_ex, with the same JSON and preset rules as Scene creation. */
+adm_error_code_t adm_scene_stream_switch_backend_with_speaker_geometry(const adm_scene_stream_t* stream,
+    const adm_scene_renderer_config_t* config, const char* json, char** out_error) ADM_API_NOEXCEPT;
 
 /* ── Native room rendering (v1.46, additive) ────────────────────────────────
  * Load, inspect and creation may allocate and read files. Active sessions retain resources in memory.

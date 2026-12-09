@@ -190,7 +190,7 @@ fn request(input: &Path, output: &Path) -> Request {
         capture_semantic_report: false,
         default_interp_ms: 5,
         object_smoothing_frames: 0,
-        apple_geometry: false,
+        geometry: Default::default(),
         routing: 0,
         speaker_spread: 0,
         triple_balance_mode: 0,

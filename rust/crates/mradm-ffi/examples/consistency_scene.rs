@@ -323,7 +323,7 @@ impl RendererSpec {
         renderer::Config {
             selection: self.selection,
             layout_id: self.layout.as_bytes(),
-            apple_geometry: false,
+            geometry: Default::default(),
             speaker_spread: SpeakerSpread::Automatic,
             binaural_spread: self.binaural_spread,
             split_power: false,

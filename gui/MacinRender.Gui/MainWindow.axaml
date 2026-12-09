@@ -177,15 +177,23 @@
                                 <StackPanel Grid.Column="2" Width="200" Spacing="5"
                                             IsVisible="{Binding SpeakerGeometryApplicable}">
                                     <TextBlock Classes="muted" Text="{DynamicResource SpeakerGeometry}"/>
-                                    <ComboBox HorizontalAlignment="Stretch"
-                                              ItemsSource="{Binding SpeakerGeometries}"
-                                              SelectedItem="{Binding SelectedSpeakerGeometry}">
-                                        <ComboBox.ItemTemplate>
-                                            <DataTemplate x:DataType="m:SpeakerGeometryOption">
-                                                <TextBlock Text="{Binding Label}"/>
-                                            </DataTemplate>
-                                        </ComboBox.ItemTemplate>
-                                    </ComboBox>
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="5">
+                                        <ComboBox HorizontalAlignment="Stretch"
+                                                  ItemsSource="{Binding SpeakerGeometries}"
+                                                  SelectedItem="{Binding SelectedSpeakerGeometry}"
+                                                  ToolTip.Tip="{Binding SelectedSpeakerGeometry.FilePath}">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate x:DataType="m:SpeakerGeometryOption">
+                                                    <TextBlock Text="{Binding Label}"/>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                        <ctrl:SquircleButton Grid.Column="1" Classes="headericon" Click="OnPickSpeakerGeometry"
+                                                             ToolTip.Tip="{DynamicResource SpeakerGeometryPick}"
+                                                             AutomationProperties.Name="{DynamicResource SpeakerGeometryPick}">
+                                            <Path Classes="icon" Data="{StaticResource IconAdd}"/>
+                                        </ctrl:SquircleButton>
+                                    </Grid>
                                 </StackPanel>
                                 <StackPanel Grid.Column="2" Width="200" Spacing="5"
                                             IsVisible="{Binding TripleBalanceModeApplicable}">

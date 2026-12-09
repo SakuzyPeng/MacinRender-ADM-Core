@@ -153,14 +153,20 @@ fn project_layout(id: &str) -> bool {
 }
 
 /// The EAR layout of an output layout id. `wav71` renders as `0+7+0` and is reordered after.
-pub fn layout(layout_id: &[u8], geometry: Geometry) -> Result<Layout, Error> {
+pub fn layout(layout_id: &[u8], geometry: &Geometry) -> Result<Layout, Error> {
     let build = || -> Result<Layout, Failure> {
         let id = std::str::from_utf8(layout_id).ok();
-        if geometry == Geometry::Apple {
-            let Some(effective) = id.and_then(|id| layouts::find(id, Geometry::Apple)) else {
+        if *geometry != Geometry::Standard {
+            let Some(effective) = id.and_then(|id| layouts::find(id, geometry)) else {
+                let name = if *geometry == Geometry::Apple {
+                    "Apple"
+                } else {
+                    "Custom"
+                };
                 return Err(Failure::Unsupported(
                     [
-                        b"Apple speaker geometry is unavailable for layout '",
+                        name.as_bytes(),
+                        b" speaker geometry is unavailable for layout '",
                         layout_id,
                         b"'",
                     ]
@@ -171,7 +177,7 @@ pub fn layout(layout_id: &[u8], geometry: Geometry) -> Result<Layout, Error> {
             let nominal = if id == "wav71" {
                 standard("0+7+0")?
             } else if project_layout(id) {
-                let Some(spec) = layouts::find(id, Geometry::Standard) else {
+                let Some(spec) = layouts::find(id, &Geometry::Standard) else {
                     return Err(Failure::Unsupported(
                         format!("standard nominal layout '{id}' is unavailable").into_bytes(),
                     ));
@@ -189,7 +195,7 @@ pub fn layout(layout_id: &[u8], geometry: Geometry) -> Result<Layout, Error> {
             return standard("0+7+0");
         }
         if project_layout(id)
-            && let Some(spec) = layouts::find(id, Geometry::Standard)
+            && let Some(spec) = layouts::find(id, &Geometry::Standard)
         {
             return custom(spec);
         }
@@ -501,18 +507,10 @@ fn gain_matrix(
 /// error.
 pub fn prepare(r: &Request, log: &mut Log) -> Result<Prepared, Error> {
     let lfe = scene::lfe_routing(r.scene, r.split_power, r.layout_id, log)?;
-    let layout = layout(r.layout_id, r.geometry)?;
+    let layout = layout(r.layout_id, &r.geometry)?;
     log(
         Level::Info,
-        format!(
-            "speaker geometry: {}",
-            if r.geometry == Geometry::Apple {
-                "apple"
-            } else {
-                "standard"
-            }
-        )
-        .into_bytes(),
+        format!("speaker geometry: {}", r.geometry.name()).into_bytes(),
     );
     let mut matrix = None;
     if r.matrix_routing {

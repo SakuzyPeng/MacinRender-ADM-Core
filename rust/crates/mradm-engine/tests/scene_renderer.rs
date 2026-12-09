@@ -15,7 +15,7 @@ fn config(selection: Selection, layout: &'static [u8]) -> Config<'static> {
     Config {
         selection,
         layout_id: layout,
-        apple_geometry: false,
+        geometry: Default::default(),
         speaker_spread: SpeakerSpread::Automatic,
         binaural_spread: BinauralSpreadMode::Automatic,
         split_power: false,
@@ -146,7 +146,7 @@ fn speaker_renderer_rejections_carry_no_context() {
     });
     assert_eq!(rejected(&tb), (2, fixed.into(), String::new()));
     tb.sofa = None;
-    tb.apple_geometry = true;
+    tb.geometry = mradm_scene::layouts::Geometry::Apple;
     assert_eq!(rejected(&tb), (2, fixed.into(), String::new()));
     let (code, message, _) = rejected(&config(Selection::TripleBalance, b"0+5+0"));
     assert_eq!(

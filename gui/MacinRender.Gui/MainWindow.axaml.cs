@@ -181,6 +181,24 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnPickSpeakerGeometry(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm)
+        {
+            return;
+        }
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Localizer.Instance["SpeakerGeometryPick"],
+            AllowMultiple = false,
+            FileTypeFilter = new[] { new FilePickerFileType("JSON") { Patterns = new[] { "*.json" } } },
+        });
+        if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
+        {
+            vm.SelectSpeakerGeometryFile(path);
+        }
+    }
+
     // 共用的 SOFA 选择器:返回本地路径或 null。
     internal static async Task<string?> PickSofaAsync(Control owner)
     {

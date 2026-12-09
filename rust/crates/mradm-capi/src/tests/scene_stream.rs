@@ -2056,3 +2056,69 @@ fn scene_lfe_routing_follows_the_layout() {
         }
     }
 }
+
+#[test]
+fn custom_speaker_geometry_survives_creation_and_failed_switch() {
+    // A front-centre object is now between the right and centre loudspeakers.
+    let geometry = c"{\"schema\":\"mradm.speaker-geometry.v1\",\"output_layout\":\"5.1\",\"speakers\":[{\"label\":\"M+000\",\"azimuth\":15,\"elevation\":0}]}";
+    let context = Context::new();
+    let config = config();
+    let mut out = ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            adm_create_scene_stream_with_speaker_geometry(
+                context.0,
+                &config,
+                geometry.as_ptr(),
+                &mut out,
+            )
+        },
+        OK
+    );
+    let stream = Stream(out);
+    let mut err = ptr::null_mut();
+    let switch = |layout, json, err: &mut _| unsafe {
+        adm_scene_stream_switch_backend_with_speaker_geometry(
+            stream.0,
+            &renderer(layout),
+            json,
+            err,
+        )
+    };
+    assert_eq!(
+        switch(c"wav71", geometry.as_ptr(), &mut err),
+        INVALID_ARGUMENT
+    );
+    assert!(unsafe { text(err) }.unwrap().contains("layout"));
+    unsafe {
+        adm_free_string(err);
+    }
+    let capture = |epoch| {
+        assert_eq!(stream.begin(epoch, 0), OK);
+        stream.configure_object(epoch, 1, 0.);
+        let mut frame = Frame::object(epoch, 1, 0, vec![0.25; 1024]);
+        stream.accept(frame.get());
+        stream.end(epoch, 1024);
+        stream.drain(SPEAKERS, 1024).0
+    };
+    // Inspect settled samples after the stream startup ramp and backend crossfade.
+    let first = capture(1);
+    assert!(
+        first[6 * 768..]
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .all(|f| f[1] > 0.01 && f[2] > 0.01 && f[3] == 0.)
+    );
+    assert_eq!(switch(c"0+5+0", ptr::null(), &mut err), OK);
+    let standard = capture(2);
+    assert!(
+        standard[6 * 768..]
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .all(|f| f[1].abs() < 1e-6 && f[2] > 0.01)
+    );
+    assert_eq!(switch(c"5.1", geometry.as_ptr(), &mut err), OK);
+    assert_eq!(first[6 * 768..], capture(3)[6 * 768..]);
+}

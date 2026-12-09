@@ -934,7 +934,7 @@ fn fixed_speaker_calibration_matches_electrical_feeds_in_file_and_scene_streams(
     for layout in ["7.1.4", "9.1.6", "22.2"] {
         let preset = mradm_scene::input::find_input_layout(layout).unwrap();
         let apple =
-            mradm_scene::layouts::find(preset.internal_id, mradm_scene::layouts::Geometry::Apple)
+            mradm_scene::layouts::find(preset.internal_id, &mradm_scene::layouts::Geometry::Apple)
                 .unwrap();
         let ch = preset.channels.len();
         let cal = speaker_package();
