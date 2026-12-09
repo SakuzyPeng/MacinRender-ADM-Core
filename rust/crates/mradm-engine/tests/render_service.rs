@@ -447,7 +447,7 @@ fn static_bed_normalises_every_full_band_slot_and_excludes_only_the_lfe() {
     let tone = sine(RATE as usize, 0.25, 1000.);
     for slot in 0..17 {
         let mut samples = vec![0.; tone.len() * 17];
-        for (frame, sample) in samples.chunks_exact_mut(17).zip(&tone) {
+        for (frame, sample) in samples.as_chunks_mut::<17>().0.iter_mut().zip(&tone) {
             frame[slot] = *sample;
         }
         Wave::new(17, RATE, 24).write(&input, &samples).unwrap();
@@ -457,7 +457,13 @@ fn static_bed_normalises_every_full_band_slot_and_excludes_only_the_lfe() {
         r.loudness_target_lufs = -25.;
         let (run, audio) = render(r);
         let metrics = run.outcome.metrics.unwrap();
-        let mono: Vec<_> = audio.samples.chunks_exact(17).map(|f| f[slot]).collect();
+        let mono: Vec<_> = audio
+            .samples
+            .as_chunks::<17>()
+            .0
+            .iter()
+            .map(|f| f[slot])
+            .collect();
         if slot == 3 {
             assert!(metrics.lufs.is_none() && metrics.peak_dbtp.is_some());
             assert!((mono[12] - tone[12]).abs() < 1e-6);

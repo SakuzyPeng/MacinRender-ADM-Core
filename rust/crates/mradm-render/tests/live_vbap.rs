@@ -819,3 +819,29 @@ fn reset_requires_a_new_generation() {
     let out = render(&mut r, &[], 3, &[], &[]).unwrap();
     assert!(out.iter().all(|&v| v == 0.));
 }
+
+#[test]
+fn full_static_bed_scene_reaches_both_poles() {
+    for preset in ["standard", "windows-sonic"] {
+        for (z, layer) in [(1., 8..12), (-1., 12..16)] {
+            let mut r = Renderer::new(&Config {
+                geometry: Geometry::from_preset_name(preset.as_bytes()).unwrap(),
+                ..config("8.1.4.4")
+            })
+            .unwrap();
+            r.configure(
+                0,
+                &[Element {
+                    has_position: true,
+                    position: [0., 0., z],
+                    ..element(1, Role::Object, "")
+                }],
+            )
+            .unwrap();
+            let pcm = render(&mut r, &[1], 32, &[], &[]).unwrap();
+            let frame = pcm.last_chunk::<17>().unwrap();
+            let power = frame[layer].iter().map(|x| x * x).sum::<f32>();
+            assert!((power - 1.).abs() < 1e-5, "{preset} z={z}: {frame:?}");
+        }
+    }
+}
