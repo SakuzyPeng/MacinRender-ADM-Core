@@ -920,9 +920,15 @@ impl<'a> Semantics<'a> {
                     }
                 };
                 let mix = panner::layered_mix(target, size, layout);
-                event.insert("target_geometry_raw_gains".into(), floats(&target));
+                event.insert(
+                    "target_geometry_raw_gains".into(),
+                    floats(&target[..layout.channels()]),
+                );
                 event.insert("target_mix_direct".into(), mix.direct.into());
-                event.insert("target_mix_spread_gains".into(), floats(&mix.spread));
+                event.insert(
+                    "target_mix_spread_gains".into(),
+                    floats(&mix.spread[..layout.channels()]),
+                );
             }
             events.push(Value::Object(event));
             block.start = relative;

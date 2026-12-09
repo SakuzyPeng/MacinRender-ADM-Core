@@ -91,7 +91,23 @@ fn objects_can_reach_every_floor_corner_and_back_centre() {
             let path = single_input(&dir, Single::objects(vec![block]), 48000, 4096);
             let mut r = request(&path, &dir.file("out.wav"), backend, ID);
             r.triple_balance_mode = mode;
-            let (_, audio) = render(r);
+            r.capture_semantic_report = backend == Selection::TripleBalance && mode == 0;
+            let (run, audio) = render(r);
+            if backend == Selection::TripleBalance && mode == 0 {
+                let report =
+                    mradm_json::parse(run.outcome.semantic_report.unwrap().as_bytes()).unwrap();
+                let effective = report.as_object().unwrap()["renderer_effective"]
+                    .as_object()
+                    .unwrap();
+                let object = effective["objects"].as_array().unwrap()[0]
+                    .as_object()
+                    .unwrap();
+                let track = object["tracks"].as_array().unwrap()[0].as_object().unwrap();
+                let event = track["events"].as_array().unwrap()[0].as_object().unwrap();
+                for key in ["target_geometry_raw_gains", "target_mix_spread_gains"] {
+                    assert_eq!(event[key].as_array().unwrap().len(), LABELS.len(), "{key}");
+                }
+            }
             let sums = audio.sums();
             assert!(
                 sums[slot] > 1. && sums[slot] > 0.999 * sums.iter().sum::<f64>(),
