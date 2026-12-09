@@ -302,6 +302,22 @@ impl Panner {
             }
             let points: Vec<_> = ids.iter().map(|i| real[*i]).collect();
             let order = facet_order(&ids, &nominal, &points);
+            // Route a coincident cap centre directly to the physical speaker.
+            // A shared edge collapses and contributes no triangle.
+            if let Some(channel) = (0..count).find(|&i| (real[i] - real[*v]).norm_squared() < 1e-20)
+            {
+                for i in 0..order.len() {
+                    let a = ids[order[i]];
+                    let b = ids[order[(i + 1) % order.len()]];
+                    if a != channel && b != channel {
+                        regions.push(Region::triplet(
+                            vec![a, b, channel],
+                            &[real[a], real[b], real[channel]],
+                        )?);
+                    }
+                }
+                continue;
+            }
             let mut children = Vec::new();
             for i in 0..ids.len() {
                 let a = order[i];

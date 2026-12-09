@@ -333,3 +333,26 @@ fn windows_presets_keep_unmeasured_channels_nominal_and_report_them() {
         }
     }
 }
+
+#[test]
+fn ear_routes_a_polar_object_to_the_physical_speaker_at_the_pole() {
+    let dir = scratch("ear-measured-poles");
+    for (id, label, slot, el) in [("7.1.4", "U+045", 8, 90.), ("8.1.4.4", "B-135", 15, -90.)] {
+        let geometry = parse(format!(r#"{{"schema":"mradm.speaker-geometry.v1","output_layout":"{id}","speakers":[{{"label":"{label}","azimuth":0,"elevation":{el}}}]}}"#).as_bytes()).unwrap();
+        for (source_el, min_fraction) in [(el, 0.99999), (el * 0.999, 0.99)] {
+            let input = single_input(
+                &dir,
+                Single::objects(vec![polar(45., source_el, [])]),
+                48000,
+                2048,
+            );
+            let mut r = request(&input, &dir.file("out.wav"), Selection::Ear, id);
+            r.geometry = geometry.clone();
+            let sums = render(r).1.sums();
+            assert!(
+                sums[slot] > 1. && sums[slot] > min_fraction * sums.iter().sum::<f64>(),
+                "{id}: {sums:?}"
+            );
+        }
+    }
+}
