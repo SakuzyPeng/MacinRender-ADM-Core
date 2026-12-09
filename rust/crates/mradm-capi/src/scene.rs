@@ -636,8 +636,7 @@ unsafe fn renderer_config(
     }
     let binaural = renderer == RENDERER_SAF_BINAURAL || renderer == RENDERER_ROOM_BINAURAL;
     let mut layout = unsafe { text(input.output_layout) };
-    if matches!(geometry, Geometry::Windows(_))
-        && !layout.is_empty()
+    if !layout.is_empty()
         && let Some(id) = mradm_engine::request::canonical_layout(layout)
     {
         layout = id.as_bytes();
@@ -700,9 +699,6 @@ impl Renderer {
         }
         self.geometry = mradm_engine::speaker_geometry::parse(unsafe { c_str(json) })
             .map_err(|e| invalid(e.code, &e.message))?;
-        if let Some(id) = mradm_engine::request::canonical_layout(&self.layout) {
-            self.layout = id.as_bytes().to_vec();
-        }
         Ok(())
     }
 

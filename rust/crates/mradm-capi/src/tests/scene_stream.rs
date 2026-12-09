@@ -2184,7 +2184,7 @@ fn triple_balance_scene_switches_between_preset_and_custom_directions() {
 }
 
 #[test]
-fn scene_accepts_all_four_windows_geometry_ids_without_changing_output_format() {
+fn scene_accepts_the_same_layout_alias_across_geometry_switches() {
     let context = Context::new();
     for renderer_id in [SAF, TRIPLE_BALANCE] {
         let mut c = config();
@@ -2192,7 +2192,7 @@ fn scene_accepts_all_four_windows_geometry_ids_without_changing_output_format() 
         c.rendering.output_layout = c"7.1.4".as_ptr();
         c.rendering.speaker_geometry = 2;
         let stream = Stream::new(&context, &c);
-        for g in [3, 4, 5, 2] {
+        for g in [3, 0, 1, 4, 5, 2] {
             c.rendering.speaker_geometry = g;
             assert_eq!(
                 unsafe { adm_scene_stream_switch_backend(stream.0, &c.rendering) },
