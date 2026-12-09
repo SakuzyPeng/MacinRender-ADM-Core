@@ -325,6 +325,7 @@ impl Speaker {
                 let driver = Driver::new(
                     reader,
                     offline::Settings {
+                        speaker_meter_map: mradm_dsp::meter::speaker_meter_map(&c.layout),
                         kernel,
                         inputs: c.inputs,
                         outputs,

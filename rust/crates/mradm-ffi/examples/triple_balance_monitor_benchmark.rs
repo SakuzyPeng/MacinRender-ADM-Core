@@ -200,8 +200,8 @@ fn open(input: &Path, layout: &str, scene: &mradm_scene::RenderScene) -> Result<
             validator,
             body,
             info,
-            ..
-        }) => Ok(Native::new(validator, body, info)),
+            layout,
+        }) => Ok(Native::new(validator, body, info, &layout)),
         Ok(Opened::Apple { .. }) => Err("unexpected Apple stream".to_owned()),
         Err(e) => Err(e.message),
     }

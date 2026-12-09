@@ -43,6 +43,11 @@ pub enum MeterChannel {
     TopFrontRight = 11,
     TopRearLeft = 12,
     TopRearRight = 13,
+    BottomFrontLeft = 14,
+    BottomFrontRight = 15,
+    BottomRearLeft = 16,
+    BottomRearRight = 17,
+    RearCenter = 18,
 }
 
 impl TryFrom<u32> for MeterChannel {
@@ -63,6 +68,11 @@ impl TryFrom<u32> for MeterChannel {
             11 => Ok(Self::TopFrontRight),
             12 => Ok(Self::TopRearLeft),
             13 => Ok(Self::TopRearRight),
+            14 => Ok(Self::BottomFrontLeft),
+            15 => Ok(Self::BottomFrontRight),
+            16 => Ok(Self::BottomRearLeft),
+            17 => Ok(Self::BottomRearRight),
+            18 => Ok(Self::RearCenter),
             _ => Err(Error::InvalidArgument("Invalid meter channel position")),
         }
     }
@@ -85,7 +95,40 @@ impl From<MeterChannel> for Channel {
             MeterChannel::TopFrontRight => Self::Um045,
             MeterChannel::TopRearLeft => Self::Up135,
             MeterChannel::TopRearRight => Self::Um135,
+            MeterChannel::BottomFrontLeft => Self::Bp045,
+            MeterChannel::BottomFrontRight => Self::Bm045,
+            // ebur128 has no B±135 positions. M±135 have the same unity power weight.
+            MeterChannel::BottomRearLeft => Self::Mp135,
+            MeterChannel::BottomRearRight => Self::Mm135,
+            MeterChannel::RearCenter => Self::Mp180,
         }
+    }
+}
+
+/// Meter roles in internal render order. Other beds retain their established mappings.
+pub fn speaker_meter_map(layout: &[u8]) -> &'static [MeterChannel] {
+    use MeterChannel::*;
+    match layout {
+        b"8.1.4.4" => &[
+            Left,
+            Right,
+            Center,
+            Unused,
+            SideLeft,
+            SideRight,
+            RearLeft,
+            RearRight,
+            TopFrontLeft,
+            TopFrontRight,
+            TopRearLeft,
+            TopRearRight,
+            BottomFrontLeft,
+            BottomFrontRight,
+            BottomRearLeft,
+            BottomRearRight,
+            RearCenter,
+        ],
+        _ => &[],
     }
 }
 

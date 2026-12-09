@@ -192,6 +192,7 @@ pub fn render_offline(
     let mut driver = Driver::new(
         Driver::open_reader(input.path())?,
         offline::Settings {
+            speaker_meter_map: &[],
             kernel,
             inputs: input.channels(),
             outputs,

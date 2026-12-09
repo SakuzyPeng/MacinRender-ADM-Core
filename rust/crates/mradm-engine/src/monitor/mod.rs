@@ -75,6 +75,9 @@ pub trait OutputStage: Send + Sync {
 
 /// A monitor stream (`IRenderStream`); the worker owns it.
 pub trait Source: Send {
+    fn speaker_meter_map(&self) -> &'static [MeterChannel] {
+        &[]
+    }
     fn out_channels(&self) -> usize;
     fn sample_rate(&self) -> u32;
     fn process(&mut self, output: &mut [f32], frames: usize) -> Result<usize, Error>;
@@ -853,9 +856,8 @@ impl Drop for Monitor {
     }
 }
 
-/// The meter's channel map: L/R for a stereo feed, otherwise the default layout.
-fn meter(channels: usize, rate: u32) -> mradm_dsp::Result<Meter> {
+fn meter(channels: usize, rate: u32, map: &[MeterChannel]) -> mradm_dsp::Result<Meter> {
     let stereo = [MeterChannel::Left, MeterChannel::Right];
-    let map: &[MeterChannel] = if channels == 2 { &stereo } else { &[] };
+    let map: &[MeterChannel] = if channels == 2 { &stereo } else { map };
     Meter::new(channels as u32, rate, MeterMode::Monitor, map)
 }

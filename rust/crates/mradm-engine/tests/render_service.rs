@@ -439,3 +439,40 @@ fn final_pcm_meets_the_normalisation_targets() {
         }
     }
 }
+
+#[test]
+fn static_bed_normalises_every_full_band_slot_and_excludes_only_the_lfe() {
+    let dir = scratch("static-bed-loudness");
+    let input = dir.file("tone.wav");
+    let tone = sine(RATE as usize, 0.25, 1000.);
+    for slot in 0..17 {
+        let mut samples = vec![0.; tone.len() * 17];
+        for (frame, sample) in samples.chunks_exact_mut(17).zip(&tone) {
+            frame[slot] = *sample;
+        }
+        Wave::new(17, RATE, 24).write(&input, &samples).unwrap();
+        let mut r = service(&input, &dir.file("out.wav"), Selection::Saf, "8.1.4.4");
+        r.input_layout = Some("8.1.4.4".into());
+        r.measure_loudness = true;
+        r.loudness_target_lufs = -25.;
+        let (run, audio) = render(r);
+        let metrics = run.outcome.metrics.unwrap();
+        let mono: Vec<_> = audio.samples.chunks_exact(17).map(|f| f[slot]).collect();
+        if slot == 3 {
+            assert!(metrics.lufs.is_none() && metrics.peak_dbtp.is_some());
+            assert!((mono[12] - tone[12]).abs() < 1e-6);
+        } else {
+            let mut meter = Meter::new(1, RATE, MeterMode::Integrated, &[]).unwrap();
+            meter.add_frames(&mono).unwrap();
+            let side_weight_db = if matches!(slot, 4 | 5) {
+                10. * 1.41_f64.log10()
+            } else {
+                0.
+            };
+            assert!(
+                (meter.integrated().unwrap() + side_weight_db + 25.).abs() < 0.1,
+                "slot {slot}"
+            );
+        }
+    }
+}

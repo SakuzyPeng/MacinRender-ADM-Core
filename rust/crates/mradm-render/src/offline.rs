@@ -375,6 +375,7 @@ impl Engine {
 pub const HOA_SHORT_READ: &str = "short input read while encoding HOA";
 
 pub struct Settings {
+    pub speaker_meter_map: &'static [MeterChannel],
     pub kernel: Kernel,
     pub inputs: usize,
     pub outputs: usize,
@@ -611,7 +612,7 @@ impl Driver {
                     outputs as u32,
                     settings.sample_rate,
                     MeterMode::IntegratedTruePeak,
-                    &[],
+                    settings.speaker_meter_map,
                 )
                 .map_err(meter_error)?;
                 let failure = if matches!(settings.kernel, Kernel::Ear(_)) {
@@ -902,6 +903,7 @@ mod tests {
         let mut driver = Driver::new(
             Driver::open_reader(path).unwrap(),
             Settings {
+                speaker_meter_map: &[],
                 kernel: Kernel::Mix(Arc::new(plan)),
                 inputs: 1,
                 outputs: 2,

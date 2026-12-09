@@ -2,6 +2,7 @@
 //! adapter made, with the stop token sampled before every seek call.
 use super::{Cancel, Overrides, Source, Validate};
 use crate::stream::{Body, Info, Validator};
+use mradm_dsp::meter::{MeterChannel, speaker_meter_map};
 use mradm_render::offline;
 use mradm_render::room_runtime::Control as RoomControl;
 use mradm_render::routing::Error;
@@ -11,6 +12,7 @@ pub struct Native {
     validator: Arc<NativeValidator>,
     body: Body,
     info: Info,
+    meter_map: &'static [MeterChannel],
 }
 
 struct NativeValidator(Validator);
@@ -36,11 +38,12 @@ fn error(e: offline::Error) -> Error {
 }
 
 impl Native {
-    pub fn new(validator: Validator, body: Body, info: Info) -> Self {
+    pub fn new(validator: Validator, body: Body, info: Info, layout: &str) -> Self {
         Self {
             validator: Arc::new(NativeValidator(validator)),
             body,
             info,
+            meter_map: speaker_meter_map(layout.as_bytes()),
         }
     }
 
@@ -54,6 +57,9 @@ impl Native {
 }
 
 impl Source for Native {
+    fn speaker_meter_map(&self) -> &'static [MeterChannel] {
+        self.meter_map
+    }
     fn out_channels(&self) -> usize {
         self.info.outputs
     }

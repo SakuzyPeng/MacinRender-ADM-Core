@@ -77,7 +77,7 @@ impl Worker {
             m.reset();
             return;
         }
-        match meter(s.channels, s.sample_rate) {
+        match meter(s.channels, s.sample_rate, self.stream.speaker_meter_map()) {
             Ok(m) => self.meter = Some(m),
             Err(e) => s.log(level::WARNING, "meter", e.to_string().as_bytes()),
         }

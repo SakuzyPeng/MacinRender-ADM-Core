@@ -301,8 +301,8 @@ impl Session {
                 validator,
                 body,
                 info,
-                ..
-            }) => Ok(Box::new(Native::new(validator, body, info))),
+                layout,
+            }) => Ok(Box::new(Native::new(validator, body, info, &layout))),
             Ok(Opened::Apple { layout, matrix }) => self.host.open_apple(
                 &AppleOpen::of(choice, &layout, matrix.as_ref()),
                 &|level, module, message| self.logs.push(level, module, message),
