@@ -79,16 +79,30 @@ fn is_2d(speakers: &[Speaker]) -> bool {
         .all(|s| s.is_lfe || s.elevation.abs() < 1.0e-6)
 }
 
+/// Both file and Scene rendering use the same pole policy for a full static bed.
+pub(crate) fn speaker_panner(
+    directions: &[f32],
+    is_3d: bool,
+    full_sphere: bool,
+) -> mradm_dsp::Result<Panner> {
+    if is_3d && full_sphere {
+        Panner::full_sphere(directions)
+    } else {
+        Panner::new(directions, is_3d)
+    }
+}
+
 /// The VBAP gains of the non-LFE speakers, expanded to every output (LFE outputs stay silent).
 struct Gains<'a> {
     speakers: &'a [Speaker<'a>],
     directions: Vec<f32>,
     is_3d: bool,
+    full_sphere: bool,
     panner: Option<Panner>,
 }
 
 impl<'a> Gains<'a> {
-    fn new(speakers: &'a [Speaker<'a>]) -> Self {
+    fn new(speakers: &'a [Speaker<'a>], full_sphere: bool) -> Self {
         Self {
             speakers,
             directions: speakers
@@ -97,6 +111,7 @@ impl<'a> Gains<'a> {
                 .flat_map(|s| [s.azimuth, s.elevation])
                 .collect(),
             is_3d: !is_2d(speakers),
+            full_sphere,
             panner: None,
         }
     }
@@ -123,7 +138,9 @@ impl<'a> Gains<'a> {
                     "Invalid speaker array",
                 )));
             }
-            self.panner = Some(Panner::new(&self.directions, self.is_3d).map_err(failed)?);
+            self.panner = Some(
+                speaker_panner(&self.directions, self.is_3d, self.full_sphere).map_err(failed)?,
+            );
         }
         let panner = self.panner.as_ref().expect("created above");
         let mut table = vec![0.; self.directions.len() / 2];
@@ -262,7 +279,7 @@ fn gain_matrix(
         (Routing::Matrix, Some(m)) => Some(routing::resolve_matrix(m, &targets, layout_id)?),
         _ => None,
     };
-    let mut gains = Gains::new(r.speakers);
+    let mut gains = Gains::new(r.speakers, layout_id == b"8.1.4.4");
     let mut screen_ref_warned = false;
     let mut by_channel: BTreeMap<u16, Channel> = BTreeMap::new();
     for (oi, object) in s.objects.iter().enumerate() {

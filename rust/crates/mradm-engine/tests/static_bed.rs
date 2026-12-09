@@ -213,3 +213,19 @@ fn discovery_reports_only_supported_8144_delivery_paths() {
         LABELS
     );
 }
+
+#[test]
+fn vbap_static_bed_poles_deliver_unit_power_to_the_physical_layer() {
+    let dir = scratch("static-bed-poles");
+    for (el, layer) in [(90., 8..12), (-90., 12..16), (80., 8..12), (-80., 12..16)] {
+        let input = single_input(&dir, Single::objects(vec![polar(0., el, [])]), 48000, 4096);
+        for name in ["standard", "windows-sonic", "windows-spatial-off"] {
+            let mut r = request(&input, &dir.file("out.wav"), Selection::Saf, ID);
+            r.geometry = Geometry::from_preset_name(name.as_bytes()).unwrap();
+            let audio = render(r).1;
+            let frame = audio.samples.last_chunk::<17>().unwrap();
+            let power: f32 = frame[layer.clone()].iter().map(|x| x * x).sum();
+            assert!((power - 0.25).abs() < 1e-5, "{el} {name}: {frame:?}");
+        }
+    }
+}

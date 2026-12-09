@@ -95,6 +95,7 @@ struct Position {
 struct Pan {
     directions: Vec<f32>,
     is_3d: bool,
+    full_sphere: bool,
     panner: Option<Panner>,
 }
 
@@ -107,7 +108,10 @@ impl Pan {
                     "Invalid speaker array",
                 )));
             }
-            self.panner = Some(Panner::new(&self.directions, self.is_3d).map_err(failed)?);
+            self.panner = Some(
+                crate::vbap::speaker_panner(&self.directions, self.is_3d, self.full_sphere)
+                    .map_err(failed)?,
+            );
         }
         Ok(self.panner.as_ref().expect("created above"))
     }
@@ -181,6 +185,7 @@ impl Renderer {
                     .flat_map(|s| [s.azimuth, s.elevation])
                     .collect(),
                 is_3d: !is_2d(layout),
+                full_sphere: layout.id == "8.1.4.4",
                 panner: None,
             },
             generation: 0,

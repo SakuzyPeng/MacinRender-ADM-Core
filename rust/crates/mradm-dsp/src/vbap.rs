@@ -12,15 +12,25 @@ pub struct Panner {
 
 impl Panner {
     pub fn new(dirs: &[f32], is_3d: bool) -> Result<Self> {
+        Self::build(dirs, is_3d, true)
+    }
+
+    /// For a loudspeaker bed surrounding the listener above and below, every vertex
+    /// must feed a physical speaker, including when panning straight up or down.
+    pub fn full_sphere(dirs: &[f32]) -> Result<Self> {
+        Self::build(dirs, true, false)
+    }
+
+    fn build(dirs: &[f32], is_3d: bool, add_poles: bool) -> Result<Self> {
         let mut vertices = directions(dirs)?;
         let real_speakers = vertices.len();
         let mut triangles = Vec::new();
         let mut pairs = Vec::new();
         if is_3d {
-            if !dirs.as_chunks::<2>().0.iter().any(|d| d[1] <= -60.0) {
+            if add_poles && !dirs.as_chunks::<2>().0.iter().any(|d| d[1] <= -60.0) {
                 vertices.push([0.0, 0.0, -1.0]);
             }
-            if !dirs.as_chunks::<2>().0.iter().any(|d| d[1] >= 60.0) {
+            if add_poles && !dirs.as_chunks::<2>().0.iter().any(|d| d[1] >= 60.0) {
                 vertices.push([0.0, 0.0, 1.0]);
             }
             triangles = triplets(&vertices, true)?;
