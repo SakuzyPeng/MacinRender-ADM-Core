@@ -1,10 +1,11 @@
 //! Convert an authored Triple Balance room position into the reference panner's room
 //! for a particular loudspeaker installation. The unit cube and spherical speaker
 //! tables have different anchors (the front room corners, for example, are at ±30°).
+mod facets;
 use super::{error, tb_layout};
 use crate::routing::Error;
 use mradm_dsp::geometry::{
-    Vec3, add, cross, direction, dot, hull, inverse_columns, scale, solid_angle, unit,
+    Vec3, add, cross, direction, dot, inverse_columns, scale, solid_angle, unit,
 };
 use mradm_dsp::triple_balance::{Layout, Position, panner};
 use mradm_scene::layouts::{self, Geometry};
@@ -168,7 +169,9 @@ impl RoomMap {
         let mut sectors = Vec::new();
         let mut orientation = None;
         let mut area = 0.;
-        for face in hull(&nominal).map_err(|e| error(1, e.to_string(), id))? {
+        for face in facets::faces(&mut nominal, &mut room, &mut actual, &mut labels)
+            .map_err(|e| error(1, e.to_string(), id))?
+        {
             let n = face.map(|i| nominal[i]);
             let r = face.map(|i| room[i]);
             let a = face.map(|i| actual[i]);
@@ -301,6 +304,38 @@ mod tests {
                     a.label
                 );
                 assert!((panner::point(got, 1., layout).unwrap()[slot] - 1.).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn symmetric_installations_preserve_the_midline_and_mirror_off_axis_points() {
+        for id in ["4+7+0", "9.1.6", "9+10+3", "8.1.4.4"] {
+            for preset in Geometry::PRESET_NAMES {
+                let geometry = Geometry::from_preset_name(preset.as_bytes()).unwrap();
+                if layouts::find(id, &geometry).is_none() {
+                    continue;
+                }
+                let map = RoomMap::new(id.as_bytes(), &geometry).unwrap();
+                for x in [0., 0.18, 0.48, 1.] {
+                    for y in [-1., -0.8, 0., 0.8, 1.] {
+                        for z in [-1., 0., 0.4, 0.85, 1.] {
+                            if z < 0. && !tb_layout(id.as_bytes()).unwrap().has_floor() {
+                                continue;
+                            }
+                            let a = map.position(Position { x, y, z });
+                            let b = map.position(Position { x: -x, y, z });
+                            assert!(
+                                (a.x + b.x)
+                                    .abs()
+                                    .max((a.y - b.y).abs())
+                                    .max((a.z - b.z).abs())
+                                    < 1e-6,
+                                "{id} {preset} at ({x}, {y}, {z}): {a:?} {b:?}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }
