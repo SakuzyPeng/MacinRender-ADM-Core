@@ -1,15 +1,21 @@
 //! Native SOFA preparation, outside the audio thread. Original FIR gain and
 //! support are retained; the two causal guards are explicit in HrirData.
-use super::resources::{HrirData, sha256};
+mod layers;
+use super::{
+    collection::{self, Collection, Layer, SourceGeometry},
+    resources::{HrirData, sha256},
+};
 use crate::{
     Error, Result,
     geometry::{Vec3, cross, dot, scale, sub},
 };
+use serde_json::Value;
 use sofar::hdf::{DataObject, ParsedHdf};
-use std::collections::BTreeSet;
 
 const RATE: usize = 48000;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
+/// Single-file distance collections may contain several complete FIR banks.
+pub const MAX_FILE_BYTES: usize = 512 * 1024 * 1024;
 fn invalid(message: &'static str) -> Error {
     Error::InvalidArgument(message)
 }
@@ -31,7 +37,7 @@ fn required(file: &ParsedHdf<'_>, name: &str) -> Result<DataObject> {
 fn shape(object: &DataObject) -> Vec<u64> {
     object.ds.dimension_size.to_vec()
 }
-fn numbers(object: &DataObject) -> Result<Vec<f64>> {
+fn number_count(object: &DataObject, budget: usize) -> Result<usize> {
     let count = object
         .ds
         .dimension_size
@@ -39,7 +45,7 @@ fn numbers(object: &DataObject) -> Result<Vec<f64>> {
         .try_fold(1usize, |n, v| {
             usize::try_from(*v).ok().and_then(|v| n.checked_mul(v))
         })
-        .filter(|n| *n > 0 && *n <= MAX_BYTES / 8)
+        .filter(|n| *n > 0 && *n <= budget / 8)
         .ok_or(invalid("SOFA 数组超过准备预算"))?;
     let width = object.dt.size as usize;
     let class = object.dt.class_and_version & 15;
@@ -50,10 +56,23 @@ fn numbers(object: &DataObject) -> Result<Vec<f64>> {
     {
         return Err(invalid("SOFA 数组必须包含实数，且形状与字节数一致"));
     }
+    Ok(count)
+}
+
+fn numbers(object: &DataObject) -> Result<Vec<f64>> {
+    let mut result = Vec::with_capacity(number_count(object, MAX_BYTES)?);
+    append_numbers(object, &object.data, &mut result)?;
+    Ok(result)
+}
+
+// Decode only the selected ear/measurement rows. A multi-distance input never
+// needs a second full-size f64 copy of the HDF5 array.
+fn append_numbers(object: &DataObject, data: &[u8], result: &mut Vec<f64>) -> Result<()> {
+    let width = object.dt.size as usize;
+    let class = object.dt.class_and_version & 15;
     let big = object.dt.class_bit_field & 1 != 0;
     let signed = object.dt.class_bit_field & 8 != 0;
-    let mut result = Vec::with_capacity(count);
-    for bytes in object.data.chunks_exact(width) {
+    for bytes in data.chunks_exact(width) {
         let mut word = 0u64;
         for i in 0..width {
             word |= u64::from(bytes[if big { width - 1 - i } else { i }]) << (8 * i);
@@ -74,7 +93,7 @@ fn numbers(object: &DataObject) -> Result<Vec<f64>> {
         }
         result.push(value);
     }
-    Ok(result)
+    Ok(())
 }
 fn positions(file: &ParsedHdf<'_>, name: &str, default: Option<&[Vec3]>) -> Result<Vec<Vec3>> {
     let Some(object) = child(file, name)? else {
@@ -144,56 +163,8 @@ fn unit(v: Vec3) -> Result<Vec3> {
     Ok(scale(v, 1. / length))
 }
 
-pub fn prepare(bytes: &[u8]) -> Result<HrirData> {
-    prepare_at_rate(bytes, RATE as u32)
-}
-
-pub fn prepare_at_rate(bytes: &[u8], target_rate: u32) -> Result<HrirData> {
-    prepare_inner(bytes, target_rate, None)
-}
-
-pub(super) fn prepare_authenticated(
-    bytes: &[u8],
-    target_rate: u32,
-    hash: String,
-) -> Result<HrirData> {
-    prepare_inner(bytes, target_rate, Some(hash))
-}
-
-fn prepare_inner(
-    bytes: &[u8],
-    target_rate: u32,
-    authenticated_hash: Option<String>,
-) -> Result<HrirData> {
-    super::validate_sample_rate(target_rate)?;
-    if bytes.len() > MAX_BYTES {
-        return Err(invalid("SOFA 文件超过 256 MiB"));
-    }
-    let file =
-        sofar::hdf::parse_with_children(bytes).map_err(|_| invalid("无法解析 SOFA/HDF5 文件"))?;
-    let convention = attribute(&file.root, "SOFAConventions");
-    if attribute(&file.root, "Conventions") != Some("SOFA")
-        || !matches!(convention, Some("SimpleFreeFieldHRIR" | "GeneralFIR"))
-        || attribute(&file.root, "DataType") != Some("FIR")
-    {
-        return Err(Error::Unsupported(
-            "房间仅支持 SimpleFreeFieldHRIR／适用的 GeneralFIR SOFA",
-        ));
-    }
-    let object = required(&file, "Data.IR")?;
-    let dims = shape(&object);
-    if dims.len() != 3
-        || !(4..=65536).contains(&dims[0])
-        || dims[1] != 2
-        || !(1..=4096).contains(&dims[2])
-    {
-        return Err(invalid("SOFA Data.IR 必须为 M×2×N 双耳 FIR"));
-    }
-    let count = dims[0] as usize;
-    let taps = dims[2] as usize;
-    let ir = numbers(&object)?;
-    drop(object);
-    let rate = required(&file, "Data.SamplingRate")?;
+fn sampling_rate(file: &ParsedHdf<'_>) -> Result<f64> {
+    let rate = required(file, "Data.SamplingRate")?;
     if !matches!(
         attribute(&rate, "Units")
             .unwrap_or("hertz")
@@ -211,7 +182,11 @@ fn prepare_inner(
     {
         return Err(invalid("SOFA 必须提供一个一致的整数采样率"));
     }
-    if let Some(emitter) = child(&file, "EmitterPosition")? {
+    Ok(rate)
+}
+
+fn measurement_grid(file: &ParsedHdf<'_>) -> Result<layers::Grid> {
+    if let Some(emitter) = child(file, "EmitterPosition")? {
         let values = numbers(&emitter)?;
         if values.len() != 3 || values.iter().any(|v| *v != 0.) {
             return Err(Error::Unsupported(
@@ -219,18 +194,14 @@ fn prepare_inner(
             ));
         }
     }
-    let listener = fixed(&positions(
-        &file,
-        "ListenerPosition",
-        Some(&[[0., 0., 0.]]),
-    )?)?;
+    let listener = fixed(&positions(file, "ListenerPosition", Some(&[[0., 0., 0.]]))?)?;
     let forward = unit(fixed(&positions(
-        &file,
+        file,
         "ListenerView",
         Some(&[[1., 0., 0.]]),
     )?)?)?;
     let up = unit(fixed(&positions(
-        &file,
+        file,
         "ListenerUp",
         Some(&[[0., 0., 1.]]),
     )?)?)?;
@@ -239,13 +210,12 @@ fn prepare_inner(
     }
     let left = unit(cross(up, forward))?;
     let up = cross(forward, left);
-    let sources = positions(&file, "SourcePosition", None)?;
-    if sources.len() != count {
-        return Err(invalid("SOFA 测量数与 SourcePosition 不一致"));
+    let sources = positions(file, "SourcePosition", None)?;
+    let count = sources.len();
+    if !(4..=65536).contains(&count) {
+        return Err(invalid("SOFA 测量数必须在 4 至 65536 之间"));
     }
-    let mut radius = 0.;
-    let mut directions = Vec::with_capacity(count);
-    let mut unique = BTreeSet::new();
+    let mut points = Vec::with_capacity(count);
     for source in sources {
         let relative = sub(source, listener);
         let point = [
@@ -254,21 +224,104 @@ fn prepare_inner(
             dot(relative, up),
         ];
         let distance = libm::sqrt(dot(point, point));
-        if directions.is_empty() {
-            radius = distance;
+        if distance <= 1e-6 || !distance.is_finite() {
+            return Err(invalid("SOFA 测量半径必须为有限正数"));
         }
-        if distance <= 1e-6
-            || !distance.is_finite()
-            || (distance - radius).abs() > 1e-6 + 1e-5 * radius
-        {
-            return Err(Error::Unsupported("房间 SOFA 仅支持一个非零测量半径"));
-        }
-        let point = scale(point, 1. / distance);
-        if !unique.insert(point.map(|v| libm::round(v * 1e11) as i64)) {
-            return Err(invalid("SOFA 存在重复方向"));
-        }
-        directions.push(point);
+        points.push((distance, scale(point, 1. / distance)));
     }
+    layers::grid(&file.root, &points)
+}
+
+fn data_delays(
+    file: &ParsedHdf<'_>,
+    count: usize,
+    rate: f64,
+    target_rate: u32,
+) -> Result<Vec<f64>> {
+    if let Some(object) = child(file, "Data.Delay")? {
+        let factor = match attribute(&object, "Units")
+            .unwrap_or("samples")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "sample" | "samples" => 1.,
+            "second" | "seconds" | "s" => rate,
+            _ => return Err(invalid("SOFA Data.Delay 必须使用样本或秒")),
+        };
+        if ![vec![2], vec![1, 2], vec![count as u64, 2]].contains(&shape(&object)) {
+            return Err(invalid("SOFA Data.Delay 必须为 I×R 或 M×R"));
+        }
+        Ok(numbers(&object)?
+            .into_iter()
+            .map(|v| v * factor * f64::from(target_rate) / rate)
+            .collect())
+    } else {
+        Ok(vec![0.; 2])
+    }
+}
+
+// Keep IR samples and their delay on the same source row through both permutations.
+fn layer_rows(
+    ir: &DataObject,
+    taps: usize,
+    order: [usize; 2],
+    rows: &[usize],
+    delays: &[f64],
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let row_bytes = taps * ir.dt.size as usize;
+    let mut ordered = Vec::with_capacity(rows.len() * 2 * taps);
+    let mut ordered_delays = Vec::with_capacity(rows.len() * 2);
+    for &row in rows {
+        let delay_row = if delays.len() == 2 { 0 } else { row };
+        for ear in order {
+            let offset = (row * 2 + ear) * row_bytes;
+            append_numbers(ir, &ir.data[offset..offset + row_bytes], &mut ordered)?;
+            ordered_delays.push(delays[delay_row * 2 + ear]);
+        }
+    }
+    Ok((ordered, ordered_delays))
+}
+
+pub fn prepare(bytes: &[u8]) -> Result<HrirData> {
+    prepare_at_rate(bytes, RATE as u32)
+}
+
+pub fn prepare_at_rate(bytes: &[u8], target_rate: u32) -> Result<HrirData> {
+    prepare_inner(bytes, target_rate, None, false)
+}
+
+pub(super) fn prepare_inner(
+    bytes: &[u8],
+    target_rate: u32,
+    authenticated_hash: Option<String>,
+    indexed_layer: bool,
+) -> Result<HrirData> {
+    super::validate_sample_rate(target_rate)?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(invalid("SOFA 文件超过 512 MiB"));
+    }
+    let file =
+        sofar::hdf::parse_with_children(bytes).map_err(|_| invalid("无法解析 SOFA/HDF5 文件"))?;
+    let convention = attribute(&file.root, "SOFAConventions");
+    if attribute(&file.root, "Conventions") != Some("SOFA")
+        || !matches!(convention, Some("SimpleFreeFieldHRIR" | "GeneralFIR"))
+        || attribute(&file.root, "DataType") != Some("FIR")
+    {
+        return Err(Error::Unsupported(
+            "房间仅支持 SimpleFreeFieldHRIR／适用的 GeneralFIR SOFA",
+        ));
+    }
+    let rate = sampling_rate(&file)?;
+    let grid = measurement_grid(&file)?;
+    let count = grid.directions.len() * grid.layers.len();
+    let multi = grid.layers.len() > 1;
+    if indexed_layer && multi {
+        return Err(invalid("距离索引的每个 SOFA 必须只包含一个距离层"));
+    }
+    if !multi && bytes.len() > MAX_BYTES {
+        return Err(invalid("单半径 SOFA 文件超过 256 MiB"));
+    }
+    let faces = mesh(&grid.directions)?;
     let default_ears = [[0., 0.09, 0.], [0., -0.09, 0.]];
     let ears = positions(
         &file,
@@ -286,84 +339,101 @@ fn prepare_inner(
     } else {
         return Err(invalid("SOFA ReceiverPosition 无法明确识别左右耳"));
     };
-    let delay = if let Some(object) = child(&file, "Data.Delay")? {
-        let factor = match attribute(&object, "Units")
-            .unwrap_or("samples")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "sample" | "samples" => 1.,
-            "second" | "seconds" | "s" => rate,
-            _ => return Err(invalid("SOFA Data.Delay 必须使用样本或秒")),
-        };
-        if ![vec![2], vec![1, 2], vec![count as u64, 2]].contains(&shape(&object)) {
-            return Err(invalid("SOFA Data.Delay 必须为 I×R 或 M×R"));
-        }
-        numbers(&object)?
-            .into_iter()
-            .map(|v| v * factor)
-            .collect::<Vec<_>>()
-    } else {
-        vec![0.; 2]
-    };
-    let delays: Vec<_> = (0..count)
-        .flat_map(|m| {
-            order.map(|ear| {
-                delay[(if delay.len() == 2 { 0 } else { m * 2 }) + ear] * f64::from(target_rate)
-                    / rate
-            })
-        })
-        .collect();
-    let mut ordered = Vec::with_capacity(ir.len());
-    for m in 0..count {
-        for ear in order {
-            ordered.extend_from_slice(&ir[(m * 2 + ear) * taps..(m * 2 + ear + 1) * taps]);
-        }
+    let mut delays = data_delays(&file, count, rate, target_rate)?;
+    let delay_guard = delay_guard(&mut delays)?;
+    let origins = point_origins(&file, count, &grid.layers)?;
+    let budget = if multi { MAX_FILE_BYTES } else { MAX_BYTES };
+    let ir = file
+        .get_child_with_limit("Data.IR", budget)
+        .ok_or(invalid("SOFA 缺少 Data.IR"))?
+        .map_err(|_| invalid("SOFA Data.IR 损坏、编码不受支持或超过解码预算"))?;
+    let dims = shape(&ir);
+    if dims.len() != 3 || dims[0] != count as u64 || dims[1] != 2 || !(1..=4096).contains(&dims[2])
+    {
+        return Err(invalid("SOFA Data.IR 必须为与测量数一致的 M×2×N 双耳 FIR"));
     }
-    let (resampled, taps, resample_guard) =
-        resample(&ordered, taps, rate as usize, target_rate as usize)?;
-    let (impulses, taps, delay_guard) = apply_delays(&resampled, taps, &delays)?;
-    let faces = mesh(&directions)?;
-    let delays = estimate_delays(&impulses, taps, target_rate as usize)?;
-    let lo = delays.iter().copied().fold(f64::INFINITY, f64::min);
-    let hi = delays.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let spread = libm::ceil(hi - lo) as usize;
-    let guard = 96.max(40 + spread);
-    let output_taps = (taps + 40 + guard + spread).div_ceil(64) * 64;
-    if guard > 4096 || output_taps > 8192 {
-        return Err(invalid("SOFA 完整插值响应超过 v1 支持预算"));
+    let taps = dims[2] as usize;
+    number_count(&ir, budget)?;
+    let layer_samples = grid.directions.len() * 2 * taps;
+    if layer_samples > MAX_BYTES / 8 {
+        return Err(invalid("SOFA 单层响应超过准备预算"));
     }
     let source_hash = authenticated_hash.unwrap_or_else(|| sha256(bytes));
-    Ok(HrirData {
-        sample_rate: target_rate,
-        source_sample_rate: Some(rate as u32),
-        collection: None,
-        source_geometry: Some(super::collection::SourceGeometry {
+    let mut layers = Vec::with_capacity(grid.layers.len());
+    let mut decoded_bytes = 0;
+    for (measurements, origins) in grid.layers.into_iter().zip(origins) {
+        let (ordered, ordered_delays) = layer_rows(&ir, taps, order, &measurements.rows, &delays)?;
+        let (resampled, taps, resample_guard) =
+            resample(ordered, taps, rate as usize, target_rate as usize)?;
+        let (impulses, taps) = apply_delays(&resampled, taps, &ordered_delays, delay_guard)?;
+        let delays = estimate_delays(&impulses, taps, target_rate as usize)?;
+        let lo = delays.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = delays.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let spread = libm::ceil(hi - lo) as usize;
+        let guard = 96.max(40 + spread);
+        let output_taps = (taps + 40 + guard + spread).div_ceil(64) * 64;
+        if guard > 4096 || output_taps > 8192 {
+            return Err(invalid("SOFA 完整插值响应超过 v1 支持预算"));
+        }
+        let radius = measurements.radius;
+        let data = HrirData {
+            sample_rate: target_rate,
+            source_sample_rate: Some(rate as u32),
+            collection: None,
+            source_geometry: Some(SourceGeometry {
+                radius,
+                sample_rate: rate as u32,
+                receivers: [ears[0], ears[1]],
+                order,
+                origins: origins.clone(),
+            }),
+            identity: if multi {
+                sha256(
+                    format!("mradm-sofa-layer-v1:{target_rate}:{source_hash}:{radius}").as_bytes(),
+                )
+            } else if target_rate == RATE as u32 {
+                sha256(format!("mradm-native-sofa-v1:{source_hash}").as_bytes())
+            } else {
+                sha256(format!("mradm-native-sofa-v2:{target_rate}:{source_hash}").as_bytes())
+            },
+            source_sofa_sha256: Some(source_hash.clone()),
+            impulses,
+            taps,
+            directions: grid.directions.clone(),
+            faces: faces.clone(),
+            delays: delays.as_chunks::<2>().0.to_vec(),
+            guard,
+            preprocessing_guard: resample_guard + delay_guard,
+            output_taps,
+        };
+        if !multi {
+            return Ok(data);
+        }
+        collection::account_layer(&mut decoded_bytes, &data)?;
+        layers.push(Layer {
             radius,
-            sample_rate: rate as u32,
-            receivers: [ears[0], ears[1]],
-            order,
-            origins: point_origins(&file, count)?,
-        }),
-        identity: if target_rate == RATE as u32 {
-            sha256(format!("mradm-native-sofa-v1:{source_hash}").as_bytes())
-        } else {
-            sha256(format!("mradm-native-sofa-v2:{target_rate}:{source_hash}").as_bytes())
+            data: Some(data),
+            quality: origins,
+        });
+    }
+    collection::assemble(
+        Collection {
+            name: "Multi-distance SOFA".into(),
+            variant: "FIR",
+            reference: grid.reference,
+            layers,
+            reviews: Value::Null,
         },
-        source_sofa_sha256: Some(source_hash),
-        impulses,
-        taps,
-        directions,
-        faces,
-        delays: delays.as_chunks::<2>().0.to_vec(),
-        guard,
-        preprocessing_guard: resample_guard + delay_guard,
-        output_taps,
-    })
+        sha256(format!("mradm-multidistance-sofa-v1:{target_rate}:{source_hash}").as_bytes()),
+    )
 }
 
-fn point_origins(file: &ParsedHdf<'_>, count: usize) -> Result<serde_json::Value> {
-    let mut result = serde_json::Map::new();
+fn point_origins(
+    file: &ParsedHdf<'_>,
+    count: usize,
+    layers: &[layers::Measurements],
+) -> Result<Vec<Value>> {
+    let mut result = vec![serde_json::json!({}); layers.len()];
     for (name, band) in [
         ("MRADMPointOrigin", "low_band"),
         ("MRADMPointOriginHighBand", "high_band"),
@@ -372,14 +442,17 @@ fn point_origins(file: &ParsedHdf<'_>, count: usize) -> Result<serde_json::Value
             if shape(&object) != [count as u64] {
                 return Err(invalid("SOFA 来源标记与方向数不一致"));
             }
-            let mut counts = std::collections::BTreeMap::<String, usize>::new();
-            for code in numbers(&object)? {
-                *counts.entry(code.to_string()).or_default() += 1;
+            let codes = numbers(&object)?;
+            for (layer, summary) in layers.iter().zip(&mut result) {
+                let mut counts = std::collections::BTreeMap::<String, usize>::new();
+                for &row in &layer.rows {
+                    *counts.entry(codes[row].to_string()).or_default() += 1;
+                }
+                summary[band] = serde_json::json!(counts);
             }
-            result.insert(band.into(), serde_json::json!(counts));
         }
     }
-    Ok(result.into())
+    Ok(result)
 }
 
 fn mesh(directions: &[Vec3]) -> Result<Vec<[u32; 3]>> {
@@ -425,13 +498,13 @@ fn i0(x: f64) -> f64 {
     sum
 }
 fn resample(
-    ir: &[f64],
+    ir: Vec<f64>,
     taps: usize,
     rate: usize,
     target: usize,
 ) -> Result<(Vec<f64>, usize, usize)> {
     if rate == target {
-        return Ok((ir.to_vec(), taps, 0));
+        return Ok((ir, taps, 0));
     }
     let mut a = target;
     let mut b = rate;
@@ -478,22 +551,33 @@ fn resample(
     }
     Ok((out, length, half / down))
 }
-fn apply_delays(ir: &[f64], taps: usize, delays: &[f64]) -> Result<(Vec<f32>, usize, usize)> {
-    let delays: Vec<_> = delays
-        .iter()
-        .map(|&d| {
-            let n = libm::round(d);
-            if (d - n).abs() < 1e-10 { n } else { d }
-        })
-        .collect();
-    let low = delays.iter().copied().fold(f64::INFINITY, f64::min);
-    let high = delays.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if low.abs().max(high.abs()) > 4096. {
-        return Err(invalid("SOFA Data.Delay 超过完整响应预算"));
+// One common causal origin, even if only a non-reference layer needs
+// negative or fractional Data.Delay. Preserve each layer's complete tail.
+fn delay_guard(delays: &mut [f64]) -> Result<usize> {
+    let mut guard = 0;
+    let mut fractional = false;
+    for delay in delays {
+        let n = libm::round(*delay);
+        if (*delay - n).abs() < 1e-10 {
+            *delay = n;
+        }
+        if !delay.is_finite() || delay.abs() > 4096. {
+            return Err(invalid("SOFA Data.Delay 超过完整响应预算"));
+        }
+        fractional |= *delay != libm::floor(*delay);
+        guard = guard.max((-libm::floor(*delay)).max(0.) as usize);
     }
+    Ok(guard + if fractional { 40 } else { 0 })
+}
+fn apply_delays(
+    ir: &[f64],
+    taps: usize,
+    delays: &[f64],
+    guard: usize,
+) -> Result<(Vec<f32>, usize)> {
+    let high = delays.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let fractional = delays.iter().any(|v| *v != libm::floor(*v));
     let extra = if fractional { 40 } else { 0 };
-    let guard = extra + (-libm::floor(low)).max(0.) as usize;
     let length = (libm::ceil(high) as i64 + guard as i64 + taps as i64 + extra as i64) as usize;
     if length == 0 || length > 4096 || delays.len() * length > MAX_BYTES / 8 {
         return Err(invalid("SOFA 完整时延响应超过预算"));
@@ -503,7 +587,7 @@ fn apply_delays(ir: &[f64], taps: usize, delays: &[f64]) -> Result<(Vec<f32>, us
     for ((input, output), delay) in ir
         .chunks_exact(taps)
         .zip(out.chunks_exact_mut(length))
-        .zip(delays)
+        .zip(delays.iter().copied())
     {
         work.fill(0.);
         let integer = libm::floor(delay);
@@ -535,7 +619,7 @@ fn apply_delays(ir: &[f64], taps: usize, delays: &[f64]) -> Result<(Vec<f32>, us
             }
         }
     }
-    Ok((out, length, guard))
+    Ok((out, length))
 }
 
 // Preparation-only f64 radix-2 FFT. Portable libm twiddles avoid platform C
@@ -813,12 +897,13 @@ mod tests {
                 let mut ir = vec![0.; 64];
                 ir[2] = 0.8;
                 ir[32 + 4] = 0.6;
-                let (resampled, n, resample_guard) = resample(&ir, 32, rate, target).unwrap();
-                let d = [
+                let (resampled, n, resample_guard) = resample(ir, 32, rate, target).unwrap();
+                let mut d = [
                     -0.25 * target as f64 / rate as f64,
                     2.5 * target as f64 / rate as f64,
                 ];
-                let (output, n, delay_guard) = apply_delays(&resampled, n, &d).unwrap();
+                let delay_guard = delay_guard(&mut d).unwrap();
+                let (output, n) = apply_delays(&resampled, n, &d, delay_guard).unwrap();
                 for ear in 0..2 {
                     let row = &output[ear * n..(ear + 1) * n];
                     let sum = row.iter().map(|v| f64::from(*v)).sum::<f64>();
@@ -850,6 +935,40 @@ mod tests {
         assert!((delays[1] - 51.).abs() < 1e-10);
     }
     #[test]
+    fn per_measurement_delays_follow_row_and_ear_permutations_with_one_guard() {
+        let bytes = include_bytes!("../../../../../tests/fixtures/sofa/distance/multi.sofa");
+        let file = sofar::hdf::parse_with_children(bytes).unwrap();
+        let grid = measurement_grid(&file).unwrap();
+        let ir = required(&file, "Data.IR").unwrap();
+        let mut delays = vec![0.; 24];
+        // Near front is row 11, with the right ear stored first.
+        delays[22] = -2.25;
+        delays[23] = 3.;
+        let guard = delay_guard(&mut delays).unwrap();
+        assert_eq!(guard, 43);
+        for (i, layer) in grid.layers.iter().enumerate() {
+            let (samples, times) = layer_rows(&ir, 16, [1, 0], &layer.rows, &delays).unwrap();
+            assert_eq!(&times[..2], if i == 0 { &[3., -2.25] } else { &[0., 0.] });
+            assert!(times[2..].iter().all(|v| *v == 0.));
+            let (out, taps) = apply_delays(&samples, 16, &times, guard).unwrap();
+            assert_eq!(
+                out[guard + if i == 0 { 9 } else { 2 }],
+                if i == 0 { 0.25 } else { 0.125 }
+            );
+            let right = &out[taps..2 * taps];
+            let moment = right
+                .iter()
+                .enumerate()
+                .map(|(k, &v)| k as f64 * f64::from(v))
+                .sum::<f64>()
+                / right.iter().map(|&v| f64::from(v)).sum::<f64>();
+            assert!((moment - guard as f64 - if i == 0 { 5.75 } else { 4. }).abs() < 0.002);
+            let (_, common) = layer_rows(&ir, 16, [1, 0], &layer.rows, &[4., 2.]).unwrap();
+            assert!(common.as_chunks::<2>().0.iter().all(|t| *t == [2., 4.]));
+        }
+    }
+
+    #[test]
     fn multilevel_chunk_index_reassembles_rows_and_obeys_the_dataset_limit() {
         let bytes = include_bytes!("../../../../../tests/fixtures/sofa/distance/multi.sofa");
         let file = sofar::hdf::parse_with_children(bytes).unwrap();
@@ -864,7 +983,7 @@ mod tests {
                 .is_err()
         );
         let ir = numbers(&required(&file, "Data.IR").unwrap()).unwrap();
-        for (i, row) in ir.chunks_exact(32).enumerate() {
+        for (i, row) in ir.as_chunks::<32>().0.iter().enumerate() {
             let mut expected = [0.; 32];
             let index = i / 2;
             if i % 2 == 0 {
@@ -874,7 +993,7 @@ mod tests {
                 expected[8] = (index + 1) as f64 / 4.;
                 expected[16 + 6] = (6 - index) as f64 / 4.;
             }
-            assert_eq!(row, expected);
+            assert_eq!(*row, expected);
         }
         // Redirect the first internal pointer back to its own node.
         let mut cyclic = bytes.to_vec();
@@ -1011,7 +1130,7 @@ mod tests {
         assert!(prepare(b"not a SOFA").is_err());
         let points = [[1., 0., 0.], [0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]];
         assert!(mesh(&points).is_err());
-        assert!(apply_delays(&[1., 1.], 1, &[-5000., 0.]).is_err());
+        assert!(delay_guard(&mut [-5000., 0.]).is_err());
         assert!(estimate_delays(&[0.; 32], 16, RATE).is_err());
     }
 }

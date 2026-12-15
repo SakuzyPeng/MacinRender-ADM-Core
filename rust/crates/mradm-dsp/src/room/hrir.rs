@@ -411,13 +411,7 @@ impl HrirBank {
         let extent = libm::ceil(high - low) as i64 + 1;
         if let Some(collection) = &data.collection {
             let raw_bytes: usize = (0..collection.layers.len())
-                .map(|i| {
-                    let layer = data.layer(i);
-                    layer.impulses.len() * 4
-                        + layer.delays.len() * 16
-                        + layer.directions.len() * 24
-                        + layer.faces.len() * 12
-                })
+                .map(|i| data.layer(i).decoded_bytes())
                 .sum();
             let budget = collection_preparation_bytes(
                 raw_bytes,

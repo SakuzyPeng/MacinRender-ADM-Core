@@ -920,6 +920,7 @@ fn light_preserves_direct_distance_arrival_alignment_and_collapses_spatial_late(
         source_geometry: None,
         collection: Some(mradm_dsp::room::collection::Collection {
             name: "Synthetic 480".into(),
+            variant: "HRIR_DFEQ100",
             reference: 1,
             reviews: serde_json::Value::Null,
             layers: vec![

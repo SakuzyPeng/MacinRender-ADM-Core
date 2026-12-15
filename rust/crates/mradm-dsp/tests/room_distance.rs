@@ -4,14 +4,15 @@ use mradm_dsp::{
         collection,
         control::{RoomCommand, RoomDescription, State},
         geometry::{self, Rotation},
-        hrir::{QueryCache, TimeQuery},
+        hrir::{HrirBank, QueryCache, TimeQuery},
         prepared::ResponseWork,
         quality::Quality,
-        resources::sha256,
+        resources::{HrirData, sha256},
         session::Session,
+        sofa,
     },
 };
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 #[path = "common/room_fixture.rs"]
 mod common;
 
@@ -64,7 +65,7 @@ fn authenticated_collection_rejects_missing_tampered_or_incompatible_layers() {
     bad["layers"][0]["radius_m"] = 0.3.into();
     bad["radii_m"][0] = 0.3.into();
     assert!(load(&bad, None).is_err());
-    for name in ["bad-grid.sofa", "bad-ears.sofa"] {
+    for name in ["bad-grid.sofa", "bad-ears.sofa", "multi.sofa"] {
         let bytes = std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../../tests/fixtures/sofa/distance")
@@ -79,6 +80,56 @@ fn authenticated_collection_rejects_missing_tampered_or_incompatible_layers() {
     }
     for name in ["../file.sofa", "/file.sofa", "C:/file.sofa", "a\\b.sofa"] {
         assert!(collection::relative_path(name).is_err());
+    }
+}
+
+#[test]
+fn interleaved_sofa_and_index_have_identical_filters_at_both_room_rates() {
+    let bytes = include_bytes!("../../../../tests/fixtures/sofa/distance/multi.sofa");
+    let index = index();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/sofa/distance");
+    for rate in [48000, 96000] {
+        let merged = sofa::prepare_at_rate(bytes, rate).unwrap();
+        let indexed =
+            collection::prepare_at_rate(&serde_json::to_vec(&index).unwrap(), rate, |name, _| {
+                std::fs::read(root.join(name)).map_err(|_| Error::Io("missing fixture"))
+            })
+            .unwrap();
+        assert_ne!(merged.identity, indexed.identity);
+        assert_eq!(merged.source_sofa_sha256, Some(sha256(bytes)));
+        assert_eq!(merged.directions, indexed.directions);
+        assert_eq!(merged.faces, indexed.faces);
+        assert_eq!(merged.guard, indexed.guard);
+        assert_eq!(merged.output_taps, indexed.output_taps);
+        let info = merged.collection.as_ref().unwrap().summary();
+        assert_eq!(info["radii_m"], index["radii_m"]);
+        assert_eq!(info["reference_radius_m"], 1.5);
+        assert_eq!(info["layers"][0]["provenance"]["low_band"]["1"], 6);
+        assert_eq!(info["layers"][1]["provenance"]["high_band"]["1"], 6);
+        for i in 0..2 {
+            let (a, b) = (merged.layer(i), indexed.layer(i));
+            assert_eq!(a.impulses, b.impulses);
+            assert_eq!(a.delays, b.delays);
+            assert_eq!(a.preprocessing_guard, b.preprocessing_guard);
+        }
+        let query = |data: HrirData| {
+            let fft = data.output_taps.next_power_of_two();
+            let bank = Arc::new(HrirBank::new(Arc::new(data), fft).unwrap());
+            let mut output = vec![0.; bank.data.output_taps * 2];
+            let mut q = TimeQuery::new(bank).unwrap();
+            [None, Some(0.1), Some(0.2), Some(0.85), Some(1.5), Some(3.)].map(|distance| {
+                q.query_distance([1., 2., 3.], distance, &mut { usize::MAX }, &mut output)
+                    .unwrap();
+                output.clone()
+            })
+        };
+        let actual = query(merged);
+        assert_eq!(actual, query(indexed));
+        assert_eq!(actual[0], actual[4]);
+        assert_eq!(actual[1], actual[2]);
+        assert_eq!(actual[4], actual[5]);
+        assert_ne!(actual[2], actual[3]);
+        assert_ne!(actual[3], actual[4]);
     }
 }
 

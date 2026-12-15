@@ -70,7 +70,8 @@ build/release/mradm render -i programme.wav -o binaural.wav --renderer room-bina
 并继续兼容原有 HRIR JSON 包。SOFA 单独指定时优先于房间默认绑定；如果同时显式指定 HRIR 包
 和 SOFA，两者仍须匹配来源哈希。换房保留当前 HRIR，换个人 SOFA 须创建新会话。
 
-原生入口支持双耳、固定监听点、单半径、完整方向覆盖的 SimpleFreeFieldHRIR／GeneralFIR。
+原生入口支持双耳、固定监听点、完整方向覆盖的 SimpleFreeFieldHRIR／GeneralFIR。
+一个 SOFA 可以保存单个半径或多个距离层。
 保留幅度和完整响应，支持不同采样率及以样本或秒声明的 `Data.Delay`；保护延迟单独报告。
 不完整几何、无法识别的左右耳、异常数据或不支持的 HDF5 编码会报错，不静默回退到默认 HRIR。
 
@@ -92,9 +93,29 @@ python3 scripts/room/generate-96k.py \
 
 ### 多距离 HRTF：房间直达声与早期反射
 
+`room-binaural` 可以直接读取一个多距离 SOFA。可用 `room-check` 核对
+`hrtf_collection.radii_m`、`reference_radius_m` 和逐层来源计数。
+`hrir_directions` 是每层方向数，`source_sofa_sha256` 覆盖整个文件。
+
+```sh
+mradm room-check /path/room.json --sofa /path/all-distances.sofa
+mradm render -i programme.wav -o binaural.wav --renderer room-binaural \
+  --room /path/room.json --sofa /path/all-distances.sofa
+```
+
+单文件按 `SourcePosition` 相对监听点的实际距离分组，支持球坐标和笛卡尔坐标。
+同一方向可在不同半径重复测量，行可以交错，各层方向顺序可以不同。
+每层须有相同的完整方向网格。缺少测量方向、方向重复、无法唯一匹配或参考层声明不一致时会报错。
+加载器按参考层顺序同步排列双耳 FIR 和 `Data.Delay`，所有层共用时延保护。
+
+可用全局文本属性 `MRADMReferenceRadiusMetres` 指定参考层。省略时优先使用 1.5 m，
+没有该层时用最远层。普通 SOFA 无需额外属性或索引。多距离文件最多 64 层、合计 65,536 个测量位置，
+文件和按双精度计的完整 `Data.IR` 各限 512 MiB，单层和单个解压块仍限 256 MiB。
+各层须使用一致的 EQ 并已去除公共自由场传播增益和时延，ROOM 会单独计算传播。
+
 `--room-hrir`、`room-check --hrir` 和 `adm_room_config_t.hrir_manifest` 也接受
 `mradm.hrtf-collection` v1 的 `distance_index.json`。当前支持 48/96 kHz、双耳
-`HRIR_DFEQ100`，各层必须具有相同的方向顺序、监听耳序和一个明确的参考层。
+`HRIR_DFEQ100`，索引中的每个 SOFA 对应一个半径，必须具有相同的方向顺序、监听耳序和一个明确的参考层。
 加载时验证相对路径、文件长度、SHA-256、实际 SOFA 半径和层间几何；任何一层失败都会拒绝准备。
 
 ```sh
@@ -105,22 +126,24 @@ build/release/mradm render -i programme.wav -o binaural.wav --renderer room-bina
 
 直达声使用房间约束后的实际米数：相邻距离层线性加权，与球面三角形的方向权重相乘，
 逐耳对齐时延后合成最多六个 HRIR。head-locked 直达声及 extent/divergence 采样点使用同一查询。
-全部有效早期反射使用镜像声源到听者的完整路径长度选层，到达方向随头姿变换。
+精确档和实时档的有效早期反射使用镜像声源到听者的完整路径长度选层，到达方向随头姿变换。
+轻量档的早期反射固定使用参考层。
 查询半径不采用直达距离，也不采用最后一次反射点到听者的距离。晚场解码固定使用合集参考层。
 离线渲染、文件流式渲染和 Scene 流式渲染共用此实现，加载集合后自动启用，无需新增开关。
 
 HRTF 超出集合范围时保持端点层；传播增益和延时仍只按实际距离计算一次。
 例如 SkinRLC 九层覆盖 0.2–1.6 m，但房间若限制最小距离为 0.25 m，实际最近位置仍是 0.25 m。
-合集必须已经去除公共自由场传播增益和延时，使用跨层一致的 EQ；加载器不重新均衡或归一化。
+加载器不重新均衡或归一化。
 公共保护帧按全部层计算，非直达分支使用相同时间基准，完整 FIR 不按能量截短。
 
 所有层在准备阶段驻留内存，共享方向网格、分数延时和相位表；整组准备预算为 1 GiB，
 不建立磁盘缓存，处理阶段无文件访问或分配。换房固定当前集合；改变集合须创建新会话。
-同时传入 `--sofa` 时，其文件必须匹配集合参考层。既有单 SOFA 和预处理包继续走原数值路径。
+同时传入 `--sofa` 时，索引要求其匹配参考层文件，单文件多距离 SOFA 要求整份文件匹配。
 
 检查 JSON 的 `hrtf_collection` 报告半径、参考层、直达／早期反射／晚场查询策略、逐层来源摘要，以及可选的
 `provenance/source_nearfield_quality_report.json`。这些质量记录只用于报告，不触发滤波修改。
-`mr_adm_room_hrir_check distance_index.json` 扫描全部节点、距离中点和层边界，并保留来源标记。
+`room_hrir_check all-distances.sofa --sample-rate 96000` 或 `room_hrir_check distance_index.json`
+扫描全部节点、距离中点和层边界，并保留来源标记。
 节点相对 L2 门槛为 `2e-5`，边界两侧 ±1e-7 m 的响应差门槛为 `2e-4`；通过数值检查不等于声学精度或试听认证。
 
 `validate-distance.py` 使用 Release `mradm` 生成距离移动素材并比较集合与参考层。

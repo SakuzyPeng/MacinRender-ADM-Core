@@ -104,6 +104,7 @@ fn build_fixture(quality: Quality, collection: bool, rate: u32) -> Arc<PreparedS
         hrir.identity = "synthetic-collection".into();
         hrir.collection = Some(Collection {
             name: "Synthetic distance".into(),
+            variant: "HRIR_DFEQ100",
             reference: 1,
             reviews: serde_json::Value::Null,
             layers: vec![

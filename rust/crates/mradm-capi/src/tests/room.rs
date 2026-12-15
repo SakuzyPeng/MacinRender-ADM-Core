@@ -233,6 +233,16 @@ fn inspections_report_the_quality_and_hrir() {
         number(&room.inspect(Some(&sofa), EXACT), "hrir_directions"),
         6.0
     );
+    let merged = utf8_c_path(&fixtures().join("sofa/distance/multi.sofa"));
+    let info = room.inspect(Some(&merged), LIGHT);
+    let layers = get(&info, "hrtf_collection");
+    assert_eq!(number(&info, "hrir_directions"), 6.);
+    assert_eq!(number(layers, "reference_radius_m"), 1.5);
+    assert_eq!(get(layers, "radii_m").as_array().unwrap().len(), 2);
+    assert_eq!(
+        string(layers, "early_interpolation"),
+        "fixed-reference-layer"
+    );
 }
 
 /// One room Scene session: an invalid quality is refused, the room switch inherits the session
@@ -438,6 +448,10 @@ fn room_scene_sessions_render_with_a_distance_collection() {
     scene(&root, 48000, false, Some(&collection), EXACT);
     scene(&root, 44100, true, Some(&collection), REALTIME);
     scene(&root, 48000, true, Some(&collection), LIGHT);
+    let merged = fixtures().join("sofa/distance/multi.sofa");
+    scene(&root, 48000, false, Some(&merged), EXACT);
+    scene(&root, 44100, true, Some(&merged), REALTIME);
+    scene(&root, 48000, true, Some(&merged), LIGHT);
 }
 
 /// With the default HRIR moved away, a direct SOFA prepares natively; an explicit prepared bank

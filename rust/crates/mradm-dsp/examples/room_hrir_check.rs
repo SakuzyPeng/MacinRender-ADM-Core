@@ -47,21 +47,32 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             })
             .unwrap_or(48000) as u32
     };
-    if manifest.as_ref().is_some_and(|v| {
-        matches!(
-            v["schema"].as_str(),
-            Some("mradm.hrtf-collection" | "mradm.sofa-bank")
-        )
-    }) {
-        return check_collection(root, &bytes, rate);
-    }
-    let data = Arc::new(if bytes.starts_with(b"\x89HDF\r\n\x1a\n") {
-        mradm_dsp::room::sofa::prepare_at_rate(&bytes, rate)?
-    } else {
-        HrirData::parse(&bytes, |n, s| read(root, n, s))?
-    });
+    let started = std::time::Instant::now();
+    let schema = manifest.as_ref().and_then(|v| v["schema"].as_str());
+    let data = Arc::new(
+        if matches!(schema, Some("mradm.hrtf-collection" | "mradm.sofa-bank")) {
+            let mut data = collection::prepare_at_rate(&bytes, rate, |n, s| read(root, n, s))?;
+            let review = root.join(if schema == Some("mradm.sofa-bank") {
+                "quality_report.json"
+            } else {
+                collection::REVIEW_PATH
+            });
+            if review.try_exists()? {
+                collection::attach_reviews(&mut data, &fs::read(review)?)?;
+            }
+            data
+        } else if bytes.starts_with(b"\x89HDF\r\n\x1a\n") {
+            mradm_dsp::room::sofa::prepare_at_rate(&bytes, rate)?
+        } else {
+            HrirData::parse(&bytes, |n, s| read(root, n, s))?
+        },
+    );
     if data.sample_rate != rate {
         return Err("Prepared HRIR sample rate differs from the requested rate".into());
+    }
+    if data.collection.is_some() {
+        drop(bytes);
+        return check_collection(data, started);
     }
     let bank = Arc::new(HrirBank::new(
         data.clone(),
@@ -119,22 +130,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 }
 
 fn check_collection(
-    root: &Path,
-    bytes: &[u8],
-    rate: u32,
+    data: Arc<HrirData>,
+    started: std::time::Instant,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let started = std::time::Instant::now();
-    let mut data = collection::prepare_at_rate(bytes, rate, |n, s| read(root, n, s))?;
-    let manifest: serde_json::Value = serde_json::from_slice(bytes)?;
-    let review = root.join(if manifest["schema"] == "mradm.sofa-bank" {
-        "quality_report.json"
-    } else {
-        collection::REVIEW_PATH
-    });
-    if review.try_exists()? {
-        collection::attach_reviews(&mut data, &fs::read(review)?)?;
-    }
-    let data = Arc::new(data);
     let bank = Arc::new(HrirBank::new(
         data.clone(),
         data.output_taps.next_power_of_two(),

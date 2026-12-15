@@ -82,6 +82,7 @@ CLI、C ABI 和 GUI 批量渲染可选；C API 和 GUI 系统空间音频监听�
 | Triple Balance | `--renderer triple-balance` | Cartesian Objects / 标准 7.1.2 bed | 7.1.4 / 9.1.6 / 8.1.4.4 / 22.2，离线与实时监听 |
 | HOA 编码 | `--renderer hoa` | Objects / DirectSpeakers | HOA3 16ch（ACN/SN3D） |
 | SAF HRTF 双耳 | `--renderer saf-binaural` | Objects / DirectSpeakers | 2ch 双耳 |
+| 房间双耳 | `--renderer room-binaural` | Objects / DirectSpeakers | 2ch 双耳，支持多距离 SOFA |
 | Apple AUSpatialMixer | `--renderer apple` | Objects / DirectSpeakers | 2ch 双耳 / 多声道扬声器（macOS） |
 
 `saf-binaural` 默认使用 SAF 内置 Genelec KEMAR HRTF，也可通过 `--sofa <path>` 加载用户 FIR SOFA HRIR 文件。当前 SOFA 规格为 SimpleFreeFieldHRIR / GeneralFIR、2 receivers、48 kHz 原生采样率。`apple` 使用 Apple 系统 HRTF；可运行 `mradm backends` 查看每个双耳后端的 `HRTF sources`。
@@ -96,7 +97,8 @@ ROOM 默认按房间几何自动映射归一化位置，以听者为原点；`--
 说明见[晚场电平](../architecture/REALTIME_ROOM_RENDERING.md#晚场电平)。
 
 `room-binaural` 另支持原生 48/96 kHz 房间处理。96 kHz 素材使用同采样率房间包，
-`--room-hrir` 可直接选择 SkinRLC 九距离集合目录或索引；不会自动切换到 48 kHz 兼容文件。
+`--sofa` 和 `--room-hrir` 可直接加载单文件多距离 SOFA。用 `mradm room-check room.json --sofa all-distances.sofa`
+检查距离层和参考半径。`--room-hrir` 也可选择 SkinRLC 九距离集合目录或索引。
 完整命令和预设见[原生 96 kHz 房间](../architecture/ROOM_NATIVE_96K.md)。
 
 推荐的通用外部 HRTF 是 [SADIE II Database](https://www.york.ac.uk/sadie-project/database.html) 的 D1 KU100 SOFA，例如 `D1_48K_24bit_256tap_FIR_SOFA.sofa`（也可从 [SOFA database SADIE 索引](https://sofacoustics.org/data/database/sadie/) 下载）。它是 48 kHz、256-tap、SimpleFreeFieldHRIR，方向采样密度高，并带 low-frequency extension / diffuse-field EQ，适合作为均衡的 `--sofa` 默认推荐。SADIE II 数据集由 University of York 以 Apache License 2.0 发布；若分发素材或学术使用，请按其页面说明引用论文 [DOI:10.3390/app8112029](https://doi.org/10.3390/app8112029)。
@@ -260,7 +262,7 @@ Apple binaural 的 `auto` 仍为 `position`，显式 `label` 返回 unsupported�
 | `--opus-bitrate-per-ch <kbps>` | Opus VBR 目标比特率 / 声道 | 自动 |
 | `--apac-bitrate <kbps>` | APAC 总目标比特率提示；默认按 7.1.4=2048 kbps 基准缩放空间布局 / HOA | 见输出格式说明 |
 | `--apac-container mpeg4\|caf` | APAC 容器；`caf` 要求输出路径为 `.caf`，普通 `.caf` 默认仍为 PCM | `mpeg4` |
-| `--sofa <path>` | 为支持 `user-sofa` 的双耳后端选择用户 SOFA HRIR；当前为 `saf-binaural` | SAF 内置 KEMAR |
+| `--sofa <path>` | 为 `saf-binaural` 或 `room-binaural` 选择用户 SOFA HRIR，ROOM 支持多距离 | SAF 内置 KEMAR 或房间包默认 HRIR |
 | `--semantic-policy <path>` | 渲染时应用 ADM 语义控制 JSON（覆盖 Objects / DirectSpeakers / HOA 的 gain·mute·position 及 diffuse / extent / divergence / channelLock / 插值等） | 关闭 |
 | `--write-semantic-report <path>` | 写出 policy 应用后的 effective semantic JSON，便于确认对象 / DS / HOA 规则命中与 original→effective 变化 | 关闭 |
 

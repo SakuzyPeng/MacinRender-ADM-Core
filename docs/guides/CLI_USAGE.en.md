@@ -79,6 +79,7 @@ Current entry points are the CLI, the C++ API, and the C ABI.
 | Triple Balance | `--renderer triple-balance` | Cartesian Objects / standard 7.1.2 bed | 7.1.4 / 9.1.6 / 8.1.4.4 / 22.2, offline and realtime monitoring |
 | HOA encoder | `--renderer hoa` | Objects / DirectSpeakers | HOA3 16ch (ACN/SN3D) |
 | SAF HRTF binaural | `--renderer saf-binaural` | Objects / DirectSpeakers | 2ch binaural |
+| Room binaural | `--renderer room-binaural` | Objects / DirectSpeakers | 2ch binaural with multi-distance SOFA support |
 | Apple AUSpatialMixer | `--renderer apple` | Objects / DirectSpeakers | 2ch binaural / multichannel loudspeakers (macOS) |
 
 The `saf-binaural` backend uses SAF's built-in Genelec KEMAR HRTF by default. A user FIR SOFA HRIR file can be loaded with `--sofa <path>`. Current SOFA specifications are SimpleFreeFieldHRIR / GeneralFIR, 2 receivers, and a native 48 kHz sample rate. The `apple` backend uses Apple's system HRTF; `mradm backends` reports each binaural backend's `HRTF sources`.
@@ -86,6 +87,9 @@ The `saf-binaural` backend uses SAF's built-in Genelec KEMAR HRTF by default. A 
 ROOM defaults to listener-centred automatic mapping using each room axis. Pass `--room-metres-per-unit 1.5` for the explicit uniform scale.
 
 `room-binaural` supports native 48/96 kHz processing with a room package matching the input rate.
+Pass a single multi-distance SOFA to `--sofa` or `--room-hrir`. Each radius must cover the same
+directions. Check the detected layers and reference radius with
+`mradm room-check room.json --sofa all-distances.sofa`.
 `--room-hrir` accepts the SkinRLC nine-distance collection directory or index, including its original
 96 kHz SOFA bank. See [native 96 kHz room rendering](../architecture/ROOM_NATIVE_96K.md).
 
@@ -252,7 +256,7 @@ Common differences:
 | `--opus-bitrate-per-ch <kbps>` | Opus VBR target bitrate per channel | Auto |
 | `--apac-bitrate <kbps>` | APAC total bitrate hint; the default scales spatial layouts / HOA from the 7.1.4=2048 kbps baseline | See output-format notes |
 | `--apac-container mpeg4\|caf` | APAC container; `caf` requires a `.caf` output path, and plain `.caf` still defaults to PCM | `mpeg4` |
-| `--sofa <path>` | Select a user SOFA HRIR for a binaural backend reporting `user-sofa`; currently `saf-binaural` | SAF built-in KEMAR |
+| `--sofa <path>` | Select a user SOFA HRIR for `saf-binaural` or `room-binaural`. ROOM supports multiple distances. | SAF built-in KEMAR or the room package default |
 | `--semantic-policy <path>` | Apply ADM semantic-control JSON during rendering (gain / mute / position plus diffuse, extent, divergence, channelLock, interpolation, and more for Objects / DirectSpeakers / HOA) | Off |
 | `--write-semantic-report <path>` | Write the effective semantic JSON after policy application, to confirm which Objects / DirectSpeakers / HOA rules matched and the original→effective changes | Off |
 

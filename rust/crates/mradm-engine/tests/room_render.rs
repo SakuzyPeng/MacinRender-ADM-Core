@@ -316,6 +316,41 @@ fn files_equal_their_streams_for_both_qualities() {
     }
 }
 
+#[test]
+fn multi_distance_sofa_matches_indexed_room_motion_and_tail() {
+    let dir = scratch("room-multi");
+    let path = dir.file("input.wav");
+    let input: Vec<_> = (0..24576).map(|i| ((i % 89) - 44) as f32 / 4096.).collect();
+    moving(&path, &input, false);
+    let root = fixtures().join("sofa/distance");
+    for quality in [0, 1, 2] {
+        let indexed = Case {
+            manifest: synthetic(),
+            hrir: root
+                .join("distance_index.json")
+                .to_string_lossy()
+                .into_owned(),
+            sofa: None,
+            metres: 0.5,
+            quality,
+        };
+        let merged = Case {
+            hrir: String::new(),
+            sofa: Some(root.join("multi.sofa")),
+            ..indexed.clone()
+        };
+        let reference = offline(&indexed, &path, &dir, false, None).unwrap().samples;
+        assert!(reference.len() > 2 * input.len());
+        assert!(reference.iter().any(|s| *s != 0.));
+        assert_eq!(
+            offline(&merged, &path, &dir, false, None).unwrap().samples,
+            reference
+        );
+        let (_, mut body) = open(&merged, &path, false);
+        assert_eq!(pull(&mut body, &[1, 173, 4097, 255], usize::MAX), reference);
+    }
+}
+
 /// The SOFA-backed cases need the `sofa` feature (on in the workspace build); without it the
 /// preparation reports unsupported and they are skipped.
 fn sofa_available(case: &Case) -> bool {

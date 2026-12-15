@@ -42,7 +42,7 @@ pub fn hrir_at_rate(path: &Path, rate: u32) -> Result<HrirData> {
     let size = fs::metadata(path)
         .map_err(|_| Error::Io("Missing HRIR resource"))?
         .len();
-    if size > 256 * 1024 * 1024 {
+    if size > sofa::MAX_FILE_BYTES as u64 {
         return Err(Error::Unsupported("HRIR resource exceeds budget"));
     }
     let bytes = fs::read(path).map_err(|_| Error::Io("Cannot read HRIR resource"))?;

@@ -126,7 +126,8 @@ pub fn load_package(name: &[u8]) -> Result<Package> {
 pub(crate) fn native_hrir(bytes: &[u8], rate: u32) -> Result<Arc<HrirData>> {
     type Cache = std::collections::BTreeMap<String, std::sync::Weak<HrirData>>;
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
-    let key = format!("{rate}:{}", sha256(bytes));
+    let hash = sha256(bytes);
+    let key = format!("{rate}:{hash}");
     let cache = CACHE.get_or_init(Default::default);
     {
         let mut entries = cache
@@ -139,7 +140,7 @@ pub(crate) fn native_hrir(bytes: &[u8], rate: u32) -> Result<Arc<HrirData>> {
     }
     // Parsing may unwind on malformed HDF5 in debug builds. The FFI boundary
     // catches it; do not poison the cache needed by subsequent sessions.
-    let data = Arc::new(super::sofa::prepare_at_rate(bytes, rate)?);
+    let data = Arc::new(super::sofa::prepare_inner(bytes, rate, Some(hash), false)?);
     let mut entries = cache
         .lock()
         .map_err(|_| Error::RenderFailed("SOFA preparation cache failed"))?;
@@ -158,7 +159,7 @@ pub(crate) fn load_hrir(file: &Path, rate: u32) -> Result<Arc<HrirData>> {
         file.to_owned()
     };
     let file = resolved.as_path();
-    let bytes = bounded_read(file, None, 256 * 1024 * 1024)?;
+    let bytes = bounded_read(file, None, super::sofa::MAX_FILE_BYTES)?;
     if bytes.starts_with(b"\x89HDF\r\n\x1a\n") {
         return native_hrir(&bytes, rate);
     }
@@ -260,7 +261,7 @@ pub fn prepare(
         }
         reuse.room.hrir.data.clone()
     } else if hrir.is_empty() && !sofa.is_empty() {
-        let bytes = bounded_read(&path(sofa)?, None, 256 * 1024 * 1024)?;
+        let bytes = bounded_read(&path(sofa)?, None, super::sofa::MAX_FILE_BYTES)?;
         native_hrir(&bytes, profile.sample_rate)?
     } else {
         let hrir_path = if hrir.is_empty() {
@@ -270,8 +271,10 @@ pub fn prepare(
         };
         load_hrir(&hrir_path, profile.sample_rate)?
     };
-    if !sofa.is_empty() {
-        let bytes = bounded_read(&path(sofa)?, None, 256 * 1024 * 1024)?;
+    // A direct SOFA has already been authenticated by native_hrir. Only a
+    // separately supplied or pinned binding needs a second source to compare.
+    if !sofa.is_empty() && (!hrir.is_empty() || reuse.is_some()) {
+        let bytes = bounded_read(&path(sofa)?, None, super::sofa::MAX_FILE_BYTES)?;
         if data.source_sofa_sha256.as_deref() != Some(sha256(&bytes).as_str()) {
             return Err(Error::InvalidArgument(
                 "所选 HRIR 包与 SOFA 不匹配；请清除 HRIR 覆盖以直接使用 SOFA",
@@ -458,6 +461,30 @@ mod tests {
         drop(banks);
         assert!(weak.upgrade().is_none());
     }
+    #[test]
+    fn multi_distance_binding_authenticates_the_whole_file_at_the_room_rate() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures");
+        let package = super::load_package(
+            root.join("room/synthetic/room.json")
+                .to_str()
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        let merged = root.join("sofa/distance/multi.sofa");
+        let far = root.join("sofa/distance/far.sofa");
+        let merged = merged.to_str().unwrap().as_bytes();
+        let far = far.to_str().unwrap().as_bytes();
+        let prepare =
+            |hrir, sofa| super::prepare(&package, hrir, sofa, None, super::Quality::Exact);
+        let direct = prepare(b"", merged).unwrap();
+        assert!(direct.room.hrir.data.collection.is_some());
+        let explicit = prepare(merged, merged).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&direct, &explicit));
+        assert!(prepare(merged, far).is_err());
+        assert!(prepare(far, merged).is_err());
+    }
+
     #[test]
     fn live_banks_are_shared_and_inactive_banks_are_reclaimed() {
         let bytes = include_bytes!("../../../../../tests/fixtures/sofa/simple.sofa");

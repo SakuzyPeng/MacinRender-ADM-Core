@@ -8,6 +8,7 @@ use crate::{Error, Result, geometry::Vec3};
 use serde_json::Value;
 
 pub const MAX_BYTES: usize = 1024 * 1024 * 1024;
+pub(super) const MAX_LAYERS: usize = 64;
 pub const REVIEW_PATH: &str = "provenance/source_nearfield_quality_report.json";
 
 pub struct SourceGeometry {
@@ -27,6 +28,7 @@ pub struct Layer {
 
 pub struct Collection {
     pub name: String,
+    pub variant: &'static str,
     pub reference: usize,
     pub layers: Vec<Layer>,
     pub reviews: Value,
@@ -60,7 +62,7 @@ impl Collection {
             Quality::Exact | Quality::Realtime => "delay-aligned-image-path-radius",
             Quality::Light => "fixed-reference-layer",
         };
-        serde_json::json!({"name":self.name,"variant":"HRIR_DFEQ100",
+        serde_json::json!({"name":self.name,"variant":self.variant,
             "radii_m":self.layers.iter().map(|l|l.radius).collect::<Vec<_>>(),
             "reference_radius_m":self.layers[self.reference].radius,
             "direct_interpolation":"delay-aligned-linear-radius",
@@ -74,6 +76,13 @@ impl Collection {
 }
 
 impl HrirData {
+    pub(super) fn decoded_bytes(&self) -> usize {
+        self.impulses.len() * 4
+            + self.delays.len() * 16
+            + self.directions.len() * 24
+            + self.faces.len() * 12
+    }
+
     pub fn layer(&self, index: usize) -> &Self {
         self.collection.as_ref().unwrap().layers[index]
             .data
@@ -167,7 +176,7 @@ pub fn authenticate_files(
     let value: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let layers = value["layers"]
         .as_array()
-        .filter(|v| (2..=64).contains(&v.len()))
+        .filter(|v| (2..=MAX_LAYERS).contains(&v.len()))
         .ok_or_else(invalid)?;
     let mut total = 0;
     for layer in layers {
@@ -198,7 +207,7 @@ pub fn prepare_at_rate(
     }
     let layers = value["layers"]
         .as_array()
-        .filter(|a| (2..=64).contains(&a.len()))
+        .filter(|a| (2..=MAX_LAYERS).contains(&a.len()))
         .ok_or_else(invalid)?;
     let radii = value["radii_m"]
         .as_array()
@@ -236,16 +245,8 @@ pub fn prepare_at_rate(
             return Err(invalid());
         }
         let (bytes, hash) = read_authenticated(layer, &mut total, &mut read)?;
-        let data = super::sofa::prepare_authenticated(&bytes, sample_rate, hash)?;
-        decoded_bytes = decoded_bytes
-            .checked_add(
-                data.impulses.len() * 4
-                    + data.delays.len() * 16
-                    + data.directions.len() * 24
-                    + data.faces.len() * 12,
-            )
-            .filter(|total| *total <= MAX_BYTES)
-            .ok_or(Error::Unsupported("距离 HRTF 解码资源超过 1 GiB 预算"))?;
+        let data = super::sofa::prepare_inner(&bytes, sample_rate, Some(hash), true)?;
+        account_layer(&mut decoded_bytes, &data)?;
         let geometry = data.source_geometry.as_ref().ok_or_else(invalid)?;
         if Some(u64::from(geometry.sample_rate)) != value["sampling_rate_hz"].as_u64()
             || (geometry.radius - radius).abs() > 1e-6 + 1e-5 * radius
@@ -285,23 +286,44 @@ pub fn prepare_at_rate(
         });
     }
     let reference = reference.ok_or_else(invalid)?;
-    let mut data = loaded[reference].data.take().ok_or_else(invalid)?;
-    data.identity = if sample_rate == super::SAMPLE_RATE {
+    let identity = if sample_rate == super::SAMPLE_RATE {
         sha256(format!("mradm-distance-hrir-v1:{}", sha256(bytes)).as_bytes())
     } else {
         sha256(format!("mradm-distance-hrir-v2:{sample_rate}:{}", sha256(bytes)).as_bytes())
     };
-    data.collection = Some(Collection {
-        name: if bank {
-            value["collection"].as_str().unwrap_or("SOFA bank")
-        } else {
-            value["collection"].as_str().ok_or_else(invalid)?
-        }
-        .to_owned(),
-        reference,
-        layers: loaded,
-        reviews: Value::Null,
-    });
+    assemble(
+        Collection {
+            name: if bank {
+                value["collection"].as_str().unwrap_or("SOFA bank")
+            } else {
+                value["collection"].as_str().ok_or_else(invalid)?
+            }
+            .to_owned(),
+            variant: "HRIR_DFEQ100",
+            reference,
+            layers: loaded,
+            reviews: Value::Null,
+        },
+        identity,
+    )
+}
+
+pub(super) fn account_layer(total: &mut usize, data: &HrirData) -> Result<()> {
+    *total = total
+        .checked_add(data.decoded_bytes())
+        .filter(|bytes| *bytes <= MAX_BYTES)
+        .ok_or(Error::Unsupported("距离 HRTF 解码资源超过 1 GiB 预算"))?;
+    Ok(())
+}
+
+/// Both input layouts use one reference decoder and one common FIR support.
+pub(super) fn assemble(mut collection: Collection, identity: String) -> Result<HrirData> {
+    let mut data = collection.layers[collection.reference]
+        .data
+        .take()
+        .ok_or_else(invalid)?;
+    data.identity = identity;
+    data.collection = Some(collection);
     let (low, high) = data.delay_bounds();
     let spread = libm::ceil(high - low) as usize;
     let taps = (0..data.collection.as_ref().unwrap().layers.len())
