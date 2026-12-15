@@ -26,3 +26,10 @@ reader continued into unrelated file bytes and rejected a valid SOFA. Root
 direct blocks use the starting size; indirect entries use the starting size
 for the first two rows, doubling thereafter. The synthetic `full-heap.sofa`
 fixture reproduces the boundary with anonymous metadata and six impulse nodes.
+
+Traverse internal nodes of v1 raw-data chunk B-trees. Validate child levels,
+addresses and unique aligned chunk coordinates before inflation. The synthetic
+`distance/multi.sofa` exercises 96 shuffled, deflated chunks, a cycle rejection
+and null-padded ASCII attributes. `ParsedHdf::get_child_with_limit` lets ROOM
+read a multi-distance FIR dataset up to 512 MiB. Other reads and individual
+decoded chunks retain the 256 MiB limit.

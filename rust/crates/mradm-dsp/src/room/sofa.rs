@@ -850,6 +850,44 @@ mod tests {
         assert!((delays[1] - 51.).abs() < 1e-10);
     }
     #[test]
+    fn multilevel_chunk_index_reassembles_rows_and_obeys_the_dataset_limit() {
+        let bytes = include_bytes!("../../../../../tests/fixtures/sofa/distance/multi.sofa");
+        let file = sofar::hdf::parse_with_children(bytes).unwrap();
+        assert_eq!(
+            attribute(&file.root, "MRADMReferenceRadiusMetres"),
+            Some("1.5")
+        );
+        let size = 12 * 2 * 16 * 8;
+        assert!(
+            file.get_child_with_limit("Data.IR", size - 1)
+                .unwrap()
+                .is_err()
+        );
+        let ir = numbers(&required(&file, "Data.IR").unwrap()).unwrap();
+        for (i, row) in ir.chunks_exact(32).enumerate() {
+            let mut expected = [0.; 32];
+            let index = i / 2;
+            if i % 2 == 0 {
+                expected[4] = (6 - index) as f64 / 8.;
+                expected[16 + 2] = (index + 1) as f64 / 8.;
+            } else {
+                expected[8] = (index + 1) as f64 / 4.;
+                expected[16 + 6] = (6 - index) as f64 / 4.;
+            }
+            assert_eq!(row, expected);
+        }
+        // Redirect the first internal pointer back to its own node.
+        let mut cyclic = bytes.to_vec();
+        let root = cyclic
+            .windows(6)
+            .position(|v| v == b"TREE\x01\x01")
+            .unwrap();
+        let pointer = root + 24 + 40;
+        cyclic[pointer..pointer + 8].copy_from_slice(&(root as u64).to_le_bytes());
+        let file = sofar::hdf::parse_with_children(&cyclic).unwrap();
+        assert!(required(&file, "Data.IR").is_err());
+    }
+    #[test]
     fn hdf_filters_preserve_samples_coordinates_and_rate() {
         let original = prepare(include_bytes!(
             "../../../../../tests/fixtures/sofa/simple.sofa"

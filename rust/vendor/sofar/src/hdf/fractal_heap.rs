@@ -296,11 +296,11 @@ fn parse_type_3_attribute(input: &mut Input, length: usize) -> ModalResult<Attri
         .trim_matches(|c: char| c.is_whitespace() || c == '\0')
         .to_string();
 
-    // Read the second magic number
+    // Fixed ASCII strings may be null-terminated (netCDF) or null-padded (h5py).
     let _magic2 = le_u32
-        .verify(|v| *v == 0x00000013)
+        .verify(|v| matches!(*v, 0x13 | 0x113))
         .context(StrContext::Label("FHDB type 3 magic2"))
-        .context(StrContext::Expected("0x00000013".into()))
+        .context(StrContext::Expected("fixed ASCII string".into()))
         .parse_next(input)?;
 
     let value_len = le_u16

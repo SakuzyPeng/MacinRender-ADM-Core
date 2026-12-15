@@ -7,18 +7,93 @@ pub(crate) use super::{
 
 use miniz_oxide::inflate::decompress_to_vec_zlib_with_limit;
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use winnow::ModalResult;
 use winnow::Parser;
 use winnow::binary::{le_u8, le_u16, le_u32, le_u64};
-use winnow::combinator::repeat;
 use winnow::error::{ErrMode, ParserError, StrContext};
-use winnow::stream::Stream;
+use winnow::stream::Location;
 use winnow::token::{literal, take};
 
 use log::info;
 
 /// ASCII C format:                 [   T,    R,    E,    E]
 pub const TREE_SIGNATURE: [u8; 4] = [0x54, 0x52, 0x45, 0x45];
+
+struct Chunk {
+    address: u64,
+    size: u32,
+    filter_mask: u32,
+}
+
+// V1 raw-data B-trees have exactly N key/pointer pairs followed by a
+// final boundary key. Only level-zero pointers address compressed data.
+fn chunk_index(
+    input: &mut Input,
+    dimensions: &[u64],
+    layout: &[u32],
+    filters: usize,
+) -> ModalResult<BTreeMap<[u64; 3], Chunk>> {
+    let offsets = input.state.size_of_offsets();
+    let mut pending = vec![(input.current_token_start() as u64, None)];
+    let mut visited = BTreeSet::new();
+    let mut chunks = BTreeMap::new();
+    while let Some((address, expected_level)) = pending.pop() {
+        if !visited.insert(address) || visited.len() > 65536 {
+            return Err(ErrMode::from_input(input));
+        }
+        input.input.reset_to_start();
+        take(address as usize).parse_next(input)?;
+        literal(TREE_SIGNATURE).parse_next(input)?;
+        le_u8.verify(|t| *t == 1).parse_next(input)?;
+        let level = le_u8
+            .verify(|l| *l <= 16 && expected_level.is_none_or(|e| e == *l))
+            .parse_next(input)?;
+        let entries = le_u16
+            .verify(|e| *e <= 0x1000)
+            .context(StrContext::Label("Tree entries used"))
+            .parse_next(input)?;
+        varint_size(offsets).parse_next(input)?;
+        varint_size(offsets).parse_next(input)?;
+        for _ in 0..entries {
+            let size = le_u32.parse_next(input)?;
+            let filter_mask = le_u32.parse_next(input)?;
+            let mut start = [0; 3];
+            for v in &mut start[..dimensions.len()] {
+                *v = le_u64.parse_next(input)?;
+            }
+            le_u64.verify(|v| *v == 0).parse_next(input)?;
+            let address = varint_size(offsets).parse_next(input)?;
+            if !input.state.is_address_valid(address) {
+                return Err(ErrMode::from_input(input));
+            }
+            if level > 0 {
+                if pending.len() >= 65536 {
+                    return Err(ErrMode::from_input(input));
+                }
+                pending.push((address, Some(level - 1)));
+                continue;
+            }
+            let chunk = Chunk {
+                address,
+                size,
+                filter_mask,
+            };
+            if filter_mask >> filters != 0
+                || dimensions
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &n)| start[i] >= n || start[i] % u64::from(layout[i]) != 0)
+                || chunks.len() >= 1 << 20
+                || chunks.insert(start, chunk).is_some()
+            {
+                return Err(ErrMode::from_input(input));
+            }
+        }
+        take(8 * (dimensions.len() + 2)).parse_next(input)?;
+    }
+    Ok(chunks)
+}
 
 pub(crate) fn tree(
     data_len: usize,
@@ -27,34 +102,14 @@ pub(crate) fn tree(
     filters: Vec<Filter>,
 ) -> impl FnMut(&mut Input) -> ModalResult<Vec<u8>> {
     move |input| {
-        // Validate data_len to prevent excessive allocation from malformed files
-        const MAX_DATA_LEN: usize = 0x1000_0000; // 256MB limit, consistent with other size checks
-        if data_len > MAX_DATA_LEN {
-            return Err(ErrMode::assert(
-                input,
-                "Tree data_len exceeds maximum allowed size",
-            ));
-        }
-
         let dimensionality = data_space.dimensionality as usize;
-        let size_of_offsets = input.state.size_of_offsets();
-        let size_of_lengths = input.state.size_of_lengths();
-
-        if dimensionality > 3 {
-            return Err(ErrMode::assert(input, "Tree dimension is greater than 3"));
+        if !(1..=3).contains(&dimensionality)
+            || data_space.dimension_size.len() != dimensionality
+            || data_layout.len() != dimensionality + 1
+            || data_len > input.state.max_data_bytes
+        {
+            return Err(ErrMode::from_input(input));
         }
-
-        let _signature = literal(TREE_SIGNATURE).parse_next(input)?;
-        let node_type = le_u8.parse_next(input)?;
-        let _node_level = le_u8.parse_next(input)?;
-        let entries_used = le_u16
-            .verify(|e| *e <= 0x1000)
-            .context(StrContext::Label("Tree entries used"))
-            .context(StrContext::Expected("<= 0x1000".into()))
-            .parse_next(input)?;
-
-        let _address_of_left_sibling = varint_size(size_of_offsets).parse_next(input)?;
-        let _address_of_right_sibling = varint_size(size_of_offsets).parse_next(input)?;
 
         let elements = data_layout
             .iter()
@@ -83,147 +138,119 @@ pub(crate) fn tree(
         // bytes, independently of how the writer partitions the measurements.
         let chunk_bytes = elements
             .checked_mul(size)
-            .filter(|&bytes| bytes <= MAX_DATA_LEN)
+            .filter(|&bytes| bytes <= 256 * 1024 * 1024)
             .ok_or_else(|| ErrMode::Cut(winnow::error::ContextError::new()))?;
 
+        let chunks = chunk_index(
+            input,
+            &data_space.dimension_size,
+            &data_layout,
+            filters.len(),
+        )?;
         let mut data = vec![0; data_len];
+        for (start, entry) in chunks {
+            let filter_mask = entry.filter_mask;
+            input.input.reset_to_start();
+            take(entry.address as usize).parse_next(input)?;
+            let chunk = take(entry.size).parse_next(input)?;
+            let olen = chunk_bytes;
 
-        for _ in 0..entries_used * 2 {
-            if node_type == 0 {
-                let _key = varint_size(size_of_lengths).parse_next(input)?;
+            let enabled = |index: usize| filter_mask & (1 << index) == 0;
+            let deflated = filters
+                .iter()
+                .enumerate()
+                .any(|(i, f)| enabled(i) && matches!(f, Filter::Deflate));
+            let shuffled = filters
+                .iter()
+                .enumerate()
+                .any(|(i, f)| enabled(i) && matches!(f, Filter::Shuffle(_)));
+            let output = if deflated {
+                Cow::Owned(
+                    decompress_to_vec_zlib_with_limit(chunk, olen)
+                        .map_err(|_| ErrMode::from_input(input))?,
+                )
             } else {
-                let size_of_chunk = le_u32.parse_next(input)?;
-                let filter_mask = le_u32
-                    .verify(|m| *m >> filters.len() == 0)
-                    .context(StrContext::Label("TREE filter mask"))
-                    .context(StrContext::Expected(
-                        "only declared filters may be skipped".into(),
-                    ))
-                    .parse_next(input)?;
+                Cow::Borrowed(chunk)
+            };
 
-                let start: Vec<u64> = repeat(dimensionality, le_u64).parse_next(input)?;
-                info!("start {start:#?}");
+            if output.len() != olen {
+                return Err(ErrMode::from_input(input));
+            }
 
-                let next = le_u64.parse_next(input)?;
-                if next != 0 {
-                    break;
-                }
+            // Safe array access with defaults
+            let dy = data_layout.get(1).copied().unwrap_or(1) as u64;
+            let dz = data_layout.get(2).copied().unwrap_or(1) as u64;
+            let sx = data_space.dimension_size.first().copied().unwrap_or(1);
+            let sy = data_space.dimension_size.get(1).copied().unwrap_or(1);
+            let sz = data_space.dimension_size.get(2).copied().unwrap_or(1);
+            let dzy = dz * dy;
+            let szy = sz * sy;
 
-                let child_pointer = varint_size(size_of_offsets).parse_next(input)?;
-                info!(" data at {child_pointer:#x} len {size_of_chunk}");
+            let data_len = data_len as u64;
+            let olen = olen as u64;
+            let size = size as u64;
+            let elements = elements as u64;
 
-                if !input.state.is_address_valid(child_pointer) {
-                    return Err(ErrMode::assert(input, "Invalid child pointer address"));
-                }
+            match dimensionality {
+                1 => {
+                    for i in 0..olen {
+                        let (b, x) = if shuffled {
+                            (i / elements, i % elements)
+                        } else {
+                            (i % size, i / size)
+                        };
+                        let x = x + start[0];
 
-                let cp = input.checkpoint();
-                input.input.reset_to_start();
-
-                let _skip = take(child_pointer as usize).parse_next(input)?;
-                let chunk = take(size_of_chunk).parse_next(input)?;
-                let olen = chunk_bytes;
-
-                let enabled = |index: usize| filter_mask & (1 << index) == 0;
-                let deflated = filters
-                    .iter()
-                    .enumerate()
-                    .any(|(i, f)| enabled(i) && matches!(f, Filter::Deflate));
-                let shuffled = filters
-                    .iter()
-                    .enumerate()
-                    .any(|(i, f)| enabled(i) && matches!(f, Filter::Shuffle(_)));
-                let output =
-                    if deflated {
-                        Cow::Owned(decompress_to_vec_zlib_with_limit(chunk, olen).map_err(
-                            |_err| ErrMode::assert(input, "Failed to inflate btree data"),
-                        )?)
-                    } else {
-                        Cow::Borrowed(chunk)
-                    };
-
-                if output.len() != olen {
-                    return Err(ErrMode::assert(input, "Invalid tree chunk length"));
-                }
-
-                // Safe array access with defaults
-                let dy = data_layout.get(1).copied().unwrap_or(1) as u64;
-                let dz = data_layout.get(2).copied().unwrap_or(1) as u64;
-                let sx = data_space.dimension_size.first().copied().unwrap_or(1);
-                let sy = data_space.dimension_size.get(1).copied().unwrap_or(1);
-                let sz = data_space.dimension_size.get(2).copied().unwrap_or(1);
-                let dzy = dz * dy;
-                let szy = sz * sy;
-
-                let data_len = data_len as u64;
-                let olen = olen as u64;
-                let size = size as u64;
-                let elements = elements as u64;
-
-                match dimensionality {
-                    1 => {
-                        for i in 0..olen {
-                            let (b, x) = if shuffled {
-                                (i / elements, i % elements)
-                            } else {
-                                (i % size, i / size)
-                            };
-                            let x = x + start[0];
-
-                            if x < sx {
-                                let j = x * size + b;
-                                if j < data_len {
-                                    data[j as usize] = output[i as usize];
-                                }
+                        if x < sx {
+                            let j = x * size + b;
+                            if j < data_len {
+                                data[j as usize] = output[i as usize];
                             }
                         }
                     }
-                    2 => {
-                        for i in 0..olen {
-                            let (b, mut x) = if shuffled {
-                                (i / elements, i % elements)
-                            } else {
-                                (i % size, i / size)
-                            };
-                            let y = x % dy + start[1];
-                            x = x / dy + start[0];
+                }
+                2 => {
+                    for i in 0..olen {
+                        let (b, mut x) = if shuffled {
+                            (i / elements, i % elements)
+                        } else {
+                            (i % size, i / size)
+                        };
+                        let y = x % dy + start[1];
+                        x = x / dy + start[0];
 
-                            if y < sy && x < sx {
-                                let j = ((x * sy + y) * size) + b;
-                                if j < data_len {
-                                    data[j as usize] = output[i as usize];
-                                }
+                        if y < sy && x < sx {
+                            let j = ((x * sy + y) * size) + b;
+                            if j < data_len {
+                                data[j as usize] = output[i as usize];
                             }
                         }
-                    }
-                    3 => {
-                        for i in 0..olen {
-                            let (b, mut x) = if shuffled {
-                                (i / elements, i % elements)
-                            } else {
-                                (i % size, i / size)
-                            };
-                            let z = x % dz + start[2];
-                            let y = (x / dz) % dy + start[1];
-                            x = (x / dzy) + start[0];
-
-                            if z < sz && y < sy && x < sx {
-                                let j = (x * szy + y * sz + z) * size + b;
-                                if j < data_len {
-                                    data[j as usize] = output[i as usize];
-                                }
-                            }
-                        }
-                    }
-                    _ => {
-                        return Err(ErrMode::assert(input, "Invalid dimensionality"));
                     }
                 }
+                3 => {
+                    for i in 0..olen {
+                        let (b, mut x) = if shuffled {
+                            (i / elements, i % elements)
+                        } else {
+                            (i % size, i / size)
+                        };
+                        let z = x % dz + start[2];
+                        let y = (x / dz) % dy + start[1];
+                        x = (x / dzy) + start[0];
 
-                input.reset(&cp);
+                        if z < sz && y < sy && x < sx {
+                            let j = (x * szy + y * sz + z) * size + b;
+                            if j < data_len {
+                                data[j as usize] = output[i as usize];
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    return Err(ErrMode::assert(input, "Invalid dimensionality"));
+                }
             }
         }
-
-        let _checksum = take(4usize).parse_next(input)?;
         Ok(data)
     }
 }

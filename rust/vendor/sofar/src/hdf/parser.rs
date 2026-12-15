@@ -16,6 +16,7 @@ pub(crate) struct State {
     end_of_file_address: u64,
     recursive_counter: u32,
     data_space: Option<DataSpace>,
+    pub(crate) max_data_bytes: usize,
 }
 
 impl State {
@@ -26,6 +27,7 @@ impl State {
             end_of_file_address: block.end_of_file_address,
             recursive_counter: 0,
             data_space: None,
+            max_data_bytes: 256 * 1024 * 1024,
         }
     }
 
@@ -80,15 +82,21 @@ impl<'a> ParsedHdf<'a> {
     ///
     /// Use addresses from `root.child_directories` to navigate the tree.
     pub fn parse_child(&self, name: &str, address: u64) -> ModalResult<DataObject> {
+        self.parse_child_with_state(name, address, self.state.clone())
+    }
+
+    fn parse_child_with_state(
+        &self,
+        name: &str,
+        address: u64,
+        state: State,
+    ) -> ModalResult<DataObject> {
         if !self.state.is_address_valid(address) {
             return Err(ErrMode::assert(&self.data, "Invalid child object address"));
         }
 
         let input = LocatingSlice::new(self.data);
-        let mut stream = Input {
-            input,
-            state: self.state.clone(),
-        };
+        let mut stream = Input { input, state };
 
         let _skip = take(address as usize).parse_next(&mut stream)?;
         data_object(name).parse_next(&mut stream)
@@ -101,6 +109,23 @@ impl<'a> ParsedHdf<'a> {
             .iter()
             .find(|d| d.name == name)
             .map(|d| self.parse_child(&d.name, d.address))
+    }
+
+    /// Override the decoded dataset budget for this child only. The per-chunk
+    /// limit and the default limits of all other reads are unchanged.
+    pub fn get_child_with_limit(
+        &self,
+        name: &str,
+        bytes: usize,
+    ) -> Option<ModalResult<DataObject>> {
+        let entry = self
+            .root
+            .child_directories
+            .iter()
+            .find(|d| d.name == name)?;
+        let mut state = self.state.clone();
+        state.max_data_bytes = bytes.min(512 * 1024 * 1024);
+        Some(self.parse_child_with_state(name, entry.address, state))
     }
 }
 

@@ -538,6 +538,7 @@ fn message_data_fill(input: &mut Input) -> ModalResult<()> {
 pub(crate) fn message_data_layout(input: &mut Input, filters: &[Filter]) -> ModalResult<Vec<u8>> {
     let size_of_offsets = input.state.size_of_offsets();
     let size_of_lengths = input.state.size_of_lengths();
+    let limit = input.state.max_data_bytes as u64;
 
     let _version = le_u8
         .verify(|v| *v == 3)
@@ -562,11 +563,11 @@ pub(crate) fn message_data_layout(input: &mut Input, filters: &[Filter]) -> Moda
         1 => {
             let data_address = varint_size(size_of_offsets).parse_next(input)?;
             let data_size = varint_size(size_of_lengths)
-                .verify(|sz| *sz < 0x1000_0000)
+                .verify(|sz| *sz <= limit)
                 .context(StrContext::Label(
                     "Object OHDR message data layout, data size",
                 ))
-                .context(StrContext::Expected("< 0x10000000".into()))
+                .context(StrContext::Expected("within the dataset limit".into()))
                 .parse_next(input)?;
 
             log::info!("CHUNK Contiguous SIZE: {data_size}");
@@ -614,14 +615,10 @@ pub(crate) fn message_data_layout(input: &mut Input, filters: &[Filter]) -> Moda
             let data_size = data_space
                 .dimension_size
                 .iter()
-                .fold(data_size, |acc, s| u64::saturating_mul(acc, *s))
-                as usize;
+                .fold(data_size, |acc, s| u64::saturating_mul(acc, *s));
 
-            if data_size > 0x1000_0000 {
-                return Err(ErrMode::assert(
-                    input,
-                    "Object OHDR message data layout, data size too large",
-                ));
+            if data_size > limit {
+                return Err(ErrMode::from_input(input));
             }
 
             // Note: The B-tree reader only supports data_space.dimensionality <= 3
@@ -631,8 +628,13 @@ pub(crate) fn message_data_layout(input: &mut Input, filters: &[Filter]) -> Moda
                 let cp = input.checkpoint();
                 input.input.reset_to_start();
                 let _skip = take(data_address as usize).parse_next(input)?;
-                let data = tree(data_size, data_space, data_layout_chunk, filters.to_vec())
-                    .parse_next(input)?;
+                let data = tree(
+                    data_size as usize,
+                    data_space,
+                    data_layout_chunk,
+                    filters.to_vec(),
+                )
+                .parse_next(input)?;
 
                 input.reset(&cp);
                 data
