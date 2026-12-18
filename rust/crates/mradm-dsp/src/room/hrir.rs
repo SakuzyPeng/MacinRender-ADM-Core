@@ -1,6 +1,7 @@
 //! Delay-aligned HRIR interpolation on the original spherical triangles.
 //! The phase table linearly interpolates 1024 fractional intervals; it does not
 //! quantize directions or bulk delays. Full linear-convolution support is kept.
+mod storage;
 use super::{quality::Quality, resources::HrirData, spectral::PlanarBank};
 use crate::{
     Complex32, Error, Result,
@@ -8,6 +9,7 @@ use crate::{
     geometry::{Vec3, dot, inverse_columns, norm, scale},
 };
 use std::sync::Arc;
+use storage::{LayerSpectra, RowCache, RowFft, StoragePlan};
 
 pub const PHASES: usize = 1024;
 pub const FRACTIONAL_TAPS: usize = 81;
@@ -128,7 +130,8 @@ pub struct HrirBank {
     pub fft_length: usize,
     fractions: PlanarBank,
     spectra: PlanarBank,
-    radial_spectra: Vec<Option<PlanarBank>>,
+    radial_spectra: Vec<LayerSpectra>,
+    storage: Option<StoragePlan>,
     triangles: Vec<Triangle>,
     integer_phases: Vec<Complex32>,
     hrir_integer_min: i64,
@@ -174,6 +177,18 @@ impl QueryCache {
         face: &mut usize,
         out: &mut [f32],
     ) -> Result<()> {
+        self.query_with_rows(bank, direction, distance, face, out, None)
+    }
+
+    pub(super) fn query_with_rows(
+        &mut self,
+        bank: &HrirBank,
+        direction: Vec3,
+        distance: Option<f64>,
+        face: &mut usize,
+        out: &mut [f32],
+        rows: Option<&mut RowCache>,
+    ) -> Result<()> {
         if self.identity != bank.data.identity
             || self.quality != bank.quality
             || bank.is_reference_only()
@@ -181,7 +196,7 @@ impl QueryCache {
             || self.fft_length != bank.fft_length
             || self.keys.is_empty()
         {
-            return bank.query_distance(direction, distance, face, out);
+            return bank.query_with_rows(direction, distance, face, out, rows);
         }
         let distance = if let (Some(collection), Some(radius)) = (&bank.data.collection, distance) {
             if !radius.is_finite() || radius < 0. {
@@ -204,7 +219,7 @@ impl QueryCache {
             out.copy_from_slice(&self.values[index * self.stride..(index + 1) * self.stride]);
             return Ok(());
         }
-        bank.query_distance(direction, distance, face, out)?;
+        bank.query_with_rows(direction, distance, face, out, rows)?;
         let index = self.next;
         self.values[index * self.stride..(index + 1) * self.stride].copy_from_slice(out);
         self.keys[index] = Some(key);
@@ -215,6 +230,7 @@ impl QueryCache {
 
 pub struct TimeQuery {
     bank: Arc<HrirBank>,
+    rows: Option<Box<RowCache>>,
     fft: RealFft,
     spectrum: Vec<Complex32>,
     planar: Vec<f32>,
@@ -222,13 +238,27 @@ pub struct TimeQuery {
 }
 impl TimeQuery {
     pub fn new(bank: Arc<HrirBank>) -> Result<Self> {
+        let mut query = Self::reference(bank)?;
+        query.rows = RowCache::new(&query.bank);
+        Ok(query)
+    }
+
+    /// Late field directions always use the resident reference layer.
+    pub(super) fn reference(bank: Arc<HrirBank>) -> Result<Self> {
         Ok(Self {
+            rows: None,
             fft: RealFft::with_policy(bank.fft_length, bank.policy)?,
             spectrum: vec![Complex32::default(); bank.fft_length + 2],
             planar: vec![0.; bank.spectra.stride() * 4],
             time: vec![0.; bank.fft_length],
             bank,
         })
+    }
+    // Reuse the decoder's voice-local rows only for its own immutable bank.
+    pub(super) fn rows_for(&mut self, bank: &HrirBank) -> Option<&mut RowCache> {
+        self.rows
+            .as_deref_mut()
+            .filter(|_| std::ptr::eq(bank, self.bank.as_ref()))
     }
     pub fn query(&mut self, direction: Vec3, face: &mut usize, output: &mut [f32]) -> Result<()> {
         self.query_distance(direction, None, face, output)
@@ -250,8 +280,13 @@ impl TimeQuery {
             return Err(Error::InvalidArgument("Invalid HRIR output"));
         };
         let bins = self.bank.fft_length / 2 + 1;
-        self.bank
-            .query_distance(direction, distance, face, &mut self.planar)?;
+        self.bank.query_with_rows(
+            direction,
+            distance,
+            face,
+            &mut self.planar,
+            self.rows.as_deref_mut(),
+        )?;
         let stride = self.bank.spectra.stride();
         for ear in 0..2 {
             for bin in 0..bins {
@@ -271,39 +306,14 @@ impl TimeQuery {
     }
 }
 
-/// Collection preparation retains all main layers and, in Light, one short
-/// reference bank. Both share the raw samples. Only one layer is transformed at a time.
-fn collection_preparation_bytes(
-    raw_bytes: usize,
-    directions: usize,
-    faces: usize,
-    rotations: usize,
-    layers: usize,
-    fft_length: usize,
-    short_length: Option<usize>,
-) -> u128 {
-    let resident = |length: usize, layer_count: usize| {
-        let stride = (length / 2 + 1).next_multiple_of(16) as u128;
-        layer_count as u128 * directions as u128 * 2 * stride * 8
-            + (PHASES + 1 + rotations) as u128 * stride * 8
-            + faces as u128 * 256
-            + length as u128 * 8
-    };
-    let bins = fft_length / 2 + 1;
-    let stride = bins.next_multiple_of(16);
-    // Allow temporary complex layer/phase tables and the main FFT workspace.
-    let scratch = directions as u128 * 2 * bins as u128 * 8
-        + (PHASES + 1 + rotations) as u128 * stride as u128 * 8
-        + fft_length as u128 * 24;
-    raw_bytes as u128
-        + resident(fft_length, layers)
-        + scratch
-        + short_length.map_or(0, |length| resident(length, 1))
-}
-
 impl HrirBank {
-    /// Copy validated resident spectra into a bounded upload window. No FFT or
-    /// resource I/O is repeated by the optional native GPU adapter.
+    /// Budgeted collection arrays, including temporary space, and the number
+    /// of fully precomputed distance layers in the main bank.
+    pub fn collection_storage(&self) -> Option<(usize, usize)> {
+        self.storage.map(|s| (s.bytes, s.resident))
+    }
+
+    /// Fill one bounded upload window, reconstructing missing rows from memory.
     #[cfg(feature = "room-gpu-experiment")]
     pub fn gpu_copy_rows(&self, first: usize, output: &mut [f32]) -> Result<()> {
         let bins = self.fft_length / 2 + 1;
@@ -320,14 +330,19 @@ impl HrirBank {
         }
         for (offset, row) in output.chunks_exact_mut(bins * 2).enumerate() {
             let index = first + offset;
-            let bank = self
-                .radial_spectra
-                .get(index / rows_per_layer)
-                .and_then(Option::as_ref)
-                .unwrap_or(&self.spectra);
-            let (real, imaginary) = bank.row(index % rows_per_layer);
-            for (bin, pair) in row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                pair.copy_from_slice(&[real[bin], imaginary[bin]]);
+            let layer = index / rows_per_layer;
+            let source = index % rows_per_layer;
+            let mut copy = |(real, imaginary): PlanarRow<'_>| {
+                for (bin, pair) in row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    pair.copy_from_slice(&[real[bin], imaginary[bin]]);
+                }
+            };
+            match self.radial_spectra.get(layer) {
+                Some(LayerSpectra::OnDemand(fft)) => {
+                    fft.with_row(self.data.layer(layer), source, copy)?
+                }
+                Some(LayerSpectra::Resident(bank)) => copy(bank.row(source)),
+                Some(LayerSpectra::Reference) | None => copy(self.spectra.row(source)),
             }
         }
         Ok(())
@@ -362,7 +377,11 @@ impl HrirBank {
         if let Some(collection) = &self.data.collection {
             value["distance_layers"] = serde_json::json!({"identity":self.data.identity,
                 "radii":collection.layers.iter().map(|l|l.radius).collect::<Vec<_>>(),
-                "spectra":self.radial_spectra.iter().map(|s|s.as_ref().unwrap_or(&self.spectra).fingerprint()).collect::<Vec<_>>()});
+                "spectra":self.radial_spectra.iter().enumerate().map(|(index, layer)| match layer {
+                    LayerSpectra::Reference => self.spectra.fingerprint(),
+                    LayerSpectra::Resident(bank) => bank.fingerprint(),
+                    LayerSpectra::OnDemand(fft) => fft.fingerprint(self.data.layer(index)),
+                }).collect::<Vec<_>>()});
         }
         value
     }
@@ -400,6 +419,14 @@ impl HrirBank {
         Self::with_quality(data, fft_length, quality)
     }
     pub fn with_quality(data: Arc<HrirData>, fft_length: usize, quality: Quality) -> Result<Self> {
+        Self::with_limit(data, fft_length, quality, super::collection::MAX_BYTES)
+    }
+    fn with_limit(
+        data: Arc<HrirData>,
+        fft_length: usize,
+        quality: Quality,
+        limit: usize,
+    ) -> Result<Self> {
         let output_taps = Self::effective_output_taps(&data, quality);
         if fft_length < output_taps || fft_length > 32768 || !fft_length.is_power_of_two() {
             return Err(Error::InvalidArgument("Invalid room HRIR FFT support"));
@@ -409,23 +436,13 @@ impl HrirBank {
             short_length < fft_length && (data.collection.is_none() || quality == Quality::Light);
         let (low, high) = data.delay_bounds();
         let extent = libm::ceil(high - low) as i64 + 1;
-        if let Some(collection) = &data.collection {
-            let raw_bytes: usize = (0..collection.layers.len())
-                .map(|i| data.layer(i).decoded_bytes())
-                .sum();
-            let budget = collection_preparation_bytes(
-                raw_bytes,
-                data.directions.len(),
-                data.faces.len(),
-                (2 * extent + 1) as usize,
-                collection.layers.len(),
-                fft_length,
-                use_short.then_some(short_length),
-            );
-            if budget > super::collection::MAX_BYTES as u128 {
-                return Err(Error::Unsupported("距离 HRTF 准备资源超过 1 GiB 预算"));
-            }
-        }
+        let storage = StoragePlan::for_collection(
+            &data,
+            (2 * extent + 1) as usize,
+            fft_length,
+            use_short.then_some(short_length),
+            limit,
+        )?;
         // Finish the reference decoder before allocating the main bank's scratch.
         let short = if use_short {
             Some(Arc::new(Self::prepare_bank(
@@ -434,12 +451,12 @@ impl HrirBank {
                 quality,
                 output_taps,
                 extent,
-                false,
+                None,
             )?))
         } else {
             None
         };
-        let mut main = Self::prepare_bank(data, fft_length, quality, output_taps, extent, true)?;
+        let mut main = Self::prepare_bank(data, fft_length, quality, output_taps, extent, storage)?;
         main.short = short;
         Ok(main)
     }
@@ -470,6 +487,16 @@ impl HrirBank {
             }
         }
     }
+    fn write_light_row(data: &HrirData, row: usize, impulse: &[f32], time: &mut [f32]) {
+        let scale = (data.sample_rate / super::SAMPLE_RATE).max(1) as usize;
+        Self::write_light_impulse(
+            impulse,
+            data.delays[row / 2][row % 2],
+            224 * scale,
+            48 * scale,
+            time,
+        );
+    }
     fn prepare_layer(
         data: &HrirData,
         quality: Quality,
@@ -486,28 +513,18 @@ impl HrirBank {
             .ok_or(Error::InvalidArgument(
                 "Prepared room HRIR bank exceeds memory budget",
             ))?;
-        let mut spectra = vec![Complex32::default(); length];
-        let scale = (data.sample_rate / super::SAMPLE_RATE).max(1) as usize;
-        for (index, (impulse, row)) in data
-            .impulses
-            .chunks_exact(data.taps)
-            .zip(spectra.chunks_exact_mut(bins))
-            .enumerate()
-        {
+        let mut spectra = PlanarBank::zeros(length / bins, bins);
+        let mut row = vec![Complex32::default(); bins];
+        for (index, impulse) in data.impulses.chunks_exact(data.taps).enumerate() {
             if quality == Quality::Light {
-                Self::write_light_impulse(
-                    impulse,
-                    data.delays[index / 2][index % 2],
-                    224 * scale,
-                    48 * scale,
-                    time,
-                );
-                fft.forward(time, row)?;
+                Self::write_light_row(data, index, impulse, time);
+                fft.forward(time, &mut row)?;
             } else {
-                fft.forward_padded(impulse, row)?;
+                fft.forward_padded(impulse, &mut row)?;
             }
+            spectra.write_row(index, &row);
         }
-        Ok(PlanarBank::new(&spectra, bins))
+        Ok(spectra)
     }
 
     fn prepare_bank(
@@ -516,7 +533,7 @@ impl HrirBank {
         quality: Quality,
         output_taps: usize,
         extent: i64,
-        include_radial: bool,
+        storage: Option<StoragePlan>,
     ) -> Result<Self> {
         let policy = quality.fft();
         if data.faces.len() != 2 * data.directions.len() - 4 {
@@ -608,15 +625,22 @@ impl HrirBank {
             }
         }
         let mut radial_spectra = Vec::new();
-        if include_radial && let Some(collection) = &data.collection {
-            for layer in &collection.layers {
-                let spectra = layer
-                    .data
-                    .as_ref()
-                    .map(|data| Self::prepare_layer(data, quality, &mut fft, &mut time))
-                    .transpose()?;
-                radial_spectra.push(spectra);
+        if let (Some(storage), Some(collection)) = (storage, &data.collection) {
+            let mut remaining = storage.resident - 1;
+            for layer in collection.layers.iter().rev() {
+                let source = match &layer.data {
+                    None => LayerSpectra::Reference,
+                    Some(data) if remaining > 0 => {
+                        remaining -= 1;
+                        LayerSpectra::Resident(Self::prepare_layer(
+                            data, quality, &mut fft, &mut time,
+                        )?)
+                    }
+                    Some(_) => LayerSpectra::OnDemand(RowFft::new(&fft, quality)?),
+                };
+                radial_spectra.push(source);
             }
+            radial_spectra.reverse();
         }
         let mut result = Self {
             quality,
@@ -627,6 +651,7 @@ impl HrirBank {
             fractions,
             spectra,
             radial_spectra,
+            storage,
             triangles,
             integer_phases,
             hrir_integer_min,
@@ -740,73 +765,113 @@ impl HrirBank {
         Ok((self.triangles[selected].vertices, weights))
     }
 
+    fn vertex_term<'a>(
+        &'a self,
+        source: PlanarRow<'a>,
+        shift: f64,
+        weight: f64,
+    ) -> super::spectral::VertexTerm<'a> {
+        let integer = libm::floor(shift);
+        let fraction = shift - integer;
+        let position = fraction.clamp(0., 1.) * PHASES as f64;
+        let lo = (position as usize).min(PHASES - 1);
+        let alpha = (position - lo as f64) as f32;
+        let start = self.data.guard as f64 + integer - 40.;
+        super::spectral::VertexTerm {
+            source,
+            low: self.fractions.row(lo),
+            high: self.fractions.row(lo + 1),
+            phase: self
+                .hrir_rotations
+                .row((start as i64 - self.hrir_integer_min) as usize),
+            alpha,
+            weight: weight as f32,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn accumulate_layer(
         &self,
         destination: (&mut [f32], &mut [f32]),
-        data: &HrirData,
-        spectra: &PlanarBank,
+        index: Option<usize>,
+        mut rows: Option<&mut RowCache>,
         vertices: [usize; 3],
         weights: [f64; 3],
         radial: f64,
         ear: usize,
         delay: f64,
-    ) {
-        let make_term = |vertex: usize, weight: f64| {
-            let shift = delay - data.delays[vertices[vertex]][ear];
-            let integer = libm::floor(shift);
-            let fraction = shift - integer;
-            let position = fraction.clamp(0., 1.) * PHASES as f64;
-            let lo = (position as usize).min(PHASES - 1);
-            let alpha = (position - lo as f64) as f32;
-            let start = self.data.guard as f64 + integer - 40.;
-            super::spectral::VertexTerm {
-                source: spectra.row(vertices[vertex] * 2 + ear),
-                low: self.fractions.row(lo),
-                high: self.fractions.row(lo + 1),
-                phase: self
-                    .hrir_rotations
-                    .row((start as i64 - self.hrir_integer_min) as usize),
-                alpha,
-                weight: weight as f32,
+    ) -> Result<()> {
+        let (data, layer) = match index {
+            Some(i) => (self.data.layer(i), &self.radial_spectra[i]),
+            None => (self.data.as_ref(), &LayerSpectra::Reference),
+        };
+        let spectra = match layer {
+            LayerSpectra::Reference => &self.spectra,
+            LayerSpectra::Resident(bank) => bank,
+            LayerSpectra::OnDemand(fft) => {
+                for (vertex, base) in vertices.into_iter().zip(weights) {
+                    let weight = base * radial;
+                    if weight <= 0. {
+                        continue;
+                    }
+                    let shift = delay - data.delays[vertex][ear];
+                    let row = vertex * 2 + ear;
+                    let mut add = |source: PlanarRow<'_>| {
+                        let term = self.vertex_term(source, shift, weight);
+                        self.add_term((destination.0, destination.1), term);
+                    };
+                    if let (Some(cache), Some(i)) = (rows.as_deref_mut(), index) {
+                        add(cache.row(fft, data, i, row)?);
+                    } else {
+                        fft.with_row(data, row, add)?;
+                    }
+                }
+                return Ok(());
             }
         };
-        if self.policy == FftPolicy::Native {
-            let w0 = weights[0] * radial;
-            let w1 = weights[1] * radial;
-            let w2 = weights[2] * radial;
-            if w0 > 0. && w1 > 0. && w2 > 0. {
-                super::spectral::aligned_add3_fma(
-                    destination,
-                    [make_term(0, w0), make_term(1, w1), make_term(2, w2)],
-                );
-                return;
-            }
-            for (vertex, weight) in [w0, w1, w2].into_iter().enumerate() {
-                if weight <= 0. {
-                    continue;
+        let make_term = |vertex: usize, weight: f64| {
+            let index = vertices[vertex];
+            self.vertex_term(
+                spectra.row(index * 2 + ear),
+                delay - data.delays[index][ear],
+                weight,
+            )
+        };
+        let weights = weights.map(|w| w * radial);
+        if self.policy == FftPolicy::Native && weights.iter().all(|&w| w > 0.) {
+            super::spectral::aligned_add3_fma(
+                destination,
+                std::array::from_fn(|i| make_term(i, weights[i])),
+            );
+        } else {
+            for (vertex, weight) in weights.into_iter().enumerate() {
+                if weight > 0. {
+                    self.add_term((destination.0, destination.1), make_term(vertex, weight));
                 }
-                let term = make_term(vertex, weight);
-                super::spectral::aligned_add_fma(
-                    (destination.0, destination.1),
-                    term.source,
-                    term.low,
-                    term.high,
-                    term.phase,
-                    term.alpha,
-                    term.weight,
-                );
             }
-            return;
         }
-        for (vertex, &base_weight) in weights.iter().enumerate() {
-            let weight = base_weight * radial;
-            if weight <= 0. {
-                continue;
-            }
-            let term = make_term(vertex, weight);
+        Ok(())
+    }
+
+    #[inline]
+    fn add_term(
+        &self,
+        destination: (&mut [f32], &mut [f32]),
+        term: super::spectral::VertexTerm<'_>,
+    ) {
+        if self.policy == FftPolicy::Native {
+            super::spectral::aligned_add_fma(
+                destination,
+                term.source,
+                term.low,
+                term.high,
+                term.phase,
+                term.alpha,
+                term.weight,
+            );
+        } else {
             super::spectral::aligned_add(
-                (destination.0, destination.1),
+                destination,
                 term.source,
                 term.low,
                 term.high,
@@ -840,14 +905,14 @@ impl HrirBank {
             let destination = &mut output[ear * stride * 2..(ear + 1) * stride * 2];
             self.accumulate_layer(
                 destination.split_at_mut(stride),
-                &self.data,
-                &self.spectra,
+                None,
+                None,
                 vertices,
                 weights,
                 1.,
                 ear,
                 delay,
-            );
+            )?;
             destination[stride] = 0.;
             destination[stride + bins - 1] = 0.;
         }
@@ -867,6 +932,17 @@ impl HrirBank {
         distance: Option<f64>,
         previous_face: &mut usize,
         output: &mut [f32],
+    ) -> Result<()> {
+        self.query_with_rows(direction, distance, previous_face, output, None)
+    }
+
+    pub(super) fn query_with_rows(
+        &self,
+        direction: Vec3,
+        distance: Option<f64>,
+        previous_face: &mut usize,
+        output: &mut [f32],
+        mut rows: Option<&mut RowCache>,
     ) -> Result<()> {
         let (Some(collection), Some(radius)) = (&self.data.collection, distance) else {
             return self.query(direction, previous_face, output);
@@ -905,18 +981,16 @@ impl HrirBank {
                 if radial == 0. {
                     continue;
                 }
-                let data = self.data.layer(index);
-                let spectra = self.radial_spectra[index].as_ref().unwrap_or(&self.spectra);
                 self.accumulate_layer(
                     destination.split_at_mut(stride),
-                    data,
-                    spectra,
+                    Some(index),
+                    rows.as_deref_mut(),
                     vertices,
                     weights,
                     radial,
                     ear,
                     delay,
-                );
+                )?;
             }
             destination[stride] = 0.;
             destination[stride + bins - 1] = 0.;
@@ -938,8 +1012,10 @@ impl HrirBank {
             + self
                 .radial_spectra
                 .iter()
-                .flatten()
-                .map(PlanarBank::storage_bytes)
+                .map(|layer| match layer {
+                    LayerSpectra::Resident(bank) => bank.storage_bytes(),
+                    LayerSpectra::Reference | LayerSpectra::OnDemand(_) => 0,
+                })
                 .sum::<usize>()
     }
     pub fn storage_bytes(&self) -> usize {
@@ -962,17 +1038,4 @@ impl HrirBank {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn collection_budget_includes_the_short_decoder_without_allocating_the_banks() {
-        let directions = 8800;
-        let faces = 2 * directions - 4;
-        let raw_bytes = 9 * (directions * (2 * 480 * 4 + 16 + 24) + faces * 12);
-        let estimate =
-            |short| collection_preparation_bytes(raw_bytes, directions, faces, 7, 9, 1024, short);
-        let limit = super::super::collection::MAX_BYTES as u128;
-        assert!(estimate(None) < limit);
-        assert!(estimate(Some(512)) > limit);
-    }
-}
+mod tests;

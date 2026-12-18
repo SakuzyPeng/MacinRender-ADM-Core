@@ -139,6 +139,10 @@ fn check_collection(
     )?);
     let preparation_seconds = started.elapsed().as_secs_f64();
     let bank_bytes = bank.storage_bytes();
+    let fft_length = bank.fft_length;
+    let (preparation_bytes, resident) = bank
+        .collection_storage()
+        .ok_or("Missing collection storage plan")?;
     let mut query = TimeQuery::new(bank)?;
     let mut output = vec![0.; data.output_taps * 2];
     let mut adjacent = output.clone();
@@ -216,6 +220,8 @@ fn check_collection(
         "collection":collection.summary(),"layers":layers,"maximum_relative_l2":maximum,"threshold_relative_l2":2e-5,
         "boundary_probe_step_metres":1e-7,"maximum_boundary_relative_l2":continuity,"boundary_threshold_relative_l2":2e-4,
         "midpoint_queries":middle_count,"interpolation_guard_frames":data.guard,"output_taps":data.output_taps,
+        "fft_length":fft_length,"preparation_bytes":preparation_bytes,"precomputed_layers":resident,
+        "on_demand_layers":collection.layers.len()-resident,
         "hrir_bank_bytes":bank_bytes,"preparation_seconds":preparation_seconds,"query_scan_seconds":began.elapsed().as_secs_f64(),
         "profile":if cfg!(debug_assertions){"debug"}else{"release"},
         "scope":"Node reconstruction and numerical continuity; inherited acoustic flags are unchanged."});

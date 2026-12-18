@@ -761,7 +761,9 @@ impl WorldTail {
                         Vec::new()
                     },
                     query: if point_decoder {
-                        Some(super::hrir::TimeQuery::new(room.decoder_hrir.clone())?)
+                        Some(super::hrir::TimeQuery::reference(
+                            room.decoder_hrir.clone(),
+                        )?)
                     } else {
                         None
                     },

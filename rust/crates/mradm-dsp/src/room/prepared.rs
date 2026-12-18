@@ -1061,21 +1061,23 @@ impl ResponseWork {
                 } else {
                     room.hrir.data.collection.as_ref().map(|_| path.distance)
                 };
+                let rows = self.decoder.rows_for(&room.hrir);
                 if let Some(cache) = self.query_cache.as_ref().filter(|_| sources.len() == 1) {
-                    cache.lock().unwrap().query(
+                    cache.lock().unwrap().query_with_rows(
                         &room.hrir,
-                        index,
                         direction,
                         distance,
                         &mut self.faces[index],
                         &mut self.query,
+                        rows,
                     )?;
                 } else {
-                    room.hrir.query_distance(
+                    room.hrir.query_with_rows(
                         direction,
                         distance,
                         &mut self.faces[index],
                         &mut self.query,
+                        rows,
                     )?;
                 }
                 let absolute = libm::floor(path.samples) as usize

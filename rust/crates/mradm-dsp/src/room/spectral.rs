@@ -10,19 +10,31 @@ pub struct PlanarBank {
 }
 impl PlanarBank {
     pub fn new(input: &[Complex32], bins: usize) -> Self {
-        let stride = bins.next_multiple_of(16);
-        let mut values = vec![0.; input.len() / bins * stride * 2];
+        let mut bank = Self::zeros(input.len() / bins, bins);
         for (row, spectrum) in input.chunks_exact(bins).enumerate() {
-            for (bin, value) in spectrum.iter().enumerate() {
-                values[row * stride * 2 + bin] = value.re;
-                values[row * stride * 2 + stride + bin] = value.im;
-            }
+            bank.write_row(row, spectrum);
         }
+        bank
+    }
+    pub(super) fn zeros(rows: usize, bins: usize) -> Self {
+        let stride = bins.next_multiple_of(16);
         Self {
             bins,
             stride,
-            values,
+            values: vec![0.; rows * stride * 2],
         }
+    }
+    pub(super) fn write_row(&mut self, row: usize, spectrum: &[Complex32]) {
+        debug_assert_eq!(spectrum.len(), self.bins);
+        let start = row * self.stride * 2;
+        let (re, im) = self.values[start..start + self.stride * 2].split_at_mut(self.stride);
+        for (bin, value) in spectrum.iter().enumerate() {
+            re[bin] = value.re;
+            im[bin] = value.im;
+        }
+    }
+    pub(super) fn touch_pages(&mut self) {
+        super::touch_pages(&mut self.values);
     }
     pub fn stride(&self) -> usize {
         self.stride

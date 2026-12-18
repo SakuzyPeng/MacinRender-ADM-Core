@@ -71,6 +71,11 @@ impl RealFft {
         self.complex.len()
     }
 
+    /// Share immutable coefficients with callers that supply their own workspace.
+    pub(crate) fn forward_plan(&self) -> Arc<dyn RealToComplex<f32>> {
+        self.forward.clone()
+    }
+
     pub fn forward(&mut self, input: &[f32], output: &mut [Complex32]) -> Result<()> {
         if input.len() != self.len() || output.len() != self.bins() {
             return Err(Error::InvalidArgument("FFT buffer length mismatch"));
